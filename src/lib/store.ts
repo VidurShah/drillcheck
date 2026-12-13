@@ -53,6 +53,7 @@ export interface StepState {
   sceneChecks: SceneCheck[];
   history: { attempt: number; reason: string; caption: Caption }[];
   status: "pending" | "running" | "verified" | "flagged" | "failed";
+  feedback?: string[]; // reviewer notes: fed to the script rewrite and checked on the new clip
   attempts: number;
   candidates: Candidate[];
   chosen?: string;
@@ -74,7 +75,8 @@ export interface RunState {
   id: string;
   createdAt: number;
   mode: "live" | "mock";
-  status: "compiling" | "rendering" | "stitching" | "done" | "error";
+  status: "compiling" | "rendering" | "stitching" | "done" | "error" | "stopped";
+  parent?: { id: string; fromStep: number }; // forked from another run, re-rendering from this (1-based) step
   title?: string;
   procedure: string;
   photo: string;
@@ -105,6 +107,11 @@ export const runs: Map<string, RunState> = (g.__runs ??= new Map());
 
 export const runDir = (id: string) => join(RUNS_DIR, id);
 
+/** Stop switches for runs in progress (in-process, like `runs`). */
+const gs = globalThis as unknown as { __stops?: Map<string, AbortController> };
+export const stops: Map<string, AbortController> = (gs.__stops ??= new Map());
+export const isFinished = (s: RunState["status"]) => s === "done" || s === "error" || s === "stopped";
+
 export function save(run: RunState) {
   mkdirSync(runDir(run.id), { recursive: true });
   writeFileSync(join(runDir(run.id), "state.json"), JSON.stringify(run, null, 2));
@@ -122,7 +129,7 @@ export function loadRun(id: string): RunState | null {
   if (live) return live;
   try {
     const r: RunState = JSON.parse(readFileSync(join(runDir(id), "state.json"), "utf8"));
-    if (r.status !== "done" && r.status !== "error") {
+    if (!isFinished(r.status)) {
       r.status = "error";
       r.error = "interrupted: the server restarted while this run was in progress";
     }

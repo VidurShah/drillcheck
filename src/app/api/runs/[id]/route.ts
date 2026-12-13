@@ -1,6 +1,6 @@
 import { rm } from "node:fs/promises";
 import { captionRun } from "@/lib/captions";
-import { loadRun, runDir, runs, save } from "@/lib/store";
+import { isFinished, loadRun, runDir, runs, save } from "@/lib/store";
 
 const isId = (id: string) => /^[\w-]+$/.test(id);
 
@@ -18,7 +18,7 @@ export async function DELETE(_req: Request, ctx: RouteContext<"/api/runs/[id]">)
   if (!isId(id)) return Response.json({ error: "bad id" }, { status: 400 });
   const run = loadRun(id);
   if (!run) return Response.json({ error: "not found" }, { status: 404 });
-  if (runs.has(id) && run.status !== "done" && run.status !== "error")
+  if (runs.has(id) && !isFinished(run.status))
     return Response.json({ error: "run is still in progress" }, { status: 409 });
   runs.delete(id);
   await rm(runDir(id), { recursive: true, force: true });

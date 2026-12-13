@@ -52,7 +52,7 @@ export default function Home() {
         )}
       </header>
       {runId ? (
-        <RunView id={runId} />
+        <RunView id={runId} onOpen={setRunId} />
       ) : (
         <>
           <NewRun onStart={setRunId} />
@@ -208,7 +208,8 @@ function History({ onOpen }: { onOpen: (id: string) => void }) {
 
 const fileUrl = (id: string, p?: string) => (p ? `/api/runs/${id}/file/${p}` : undefined);
 
-function RunView({ id }: { id: string }) {
+function RunView({ id, onOpen }: { id: string; onOpen: (id: string) => void }) {
+  const [stopping, setStopping] = useState(false);
   const [run, setRun] = useState<RunState | null>(null);
   useEffect(() => {
     let stop = false;
@@ -225,7 +226,22 @@ function RunView({ id }: { id: string }) {
   }, [id]);
 
   if (!run) return <p className="text-white/50">Loading…</p>;
-  const live = run.status !== "done" && run.status !== "error";
+  const live = run.status !== "done" && run.status !== "error" && run.status !== "stopped";
+  const stop = async () => {
+    setStopping(true);
+    await fetch(`/api/runs/${id}/stop`, { method: "POST" });
+  };
+  const fork = async (fromStep: number, feedback: string) => {
+    const r = await fetch(`/api/runs/${id}/fork`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ fromStep, feedback }),
+    });
+    const j = await r.json();
+    if (!r.ok) return (j.error as string) ?? "could not start";
+    onOpen(j.id);
+    return null;
+  };
 
   return (
     <div className="flex flex-col gap-8">
@@ -238,8 +254,30 @@ function RunView({ id }: { id: string }) {
             >
               {run.mode === "mock" ? "MOCK RENDERER" : "FastPAN2 LIVE"}
             </span>
-            <span className="text-xs text-white/40">{run.status}{live && "…"}</span>
+            <span className={`text-xs ${run.status === "stopped" ? "text-amber-300" : "text-white/40"}`}>
+              {run.status}
+              {live && "…"}
+            </span>
+            {live && (
+              <button
+                onClick={stop}
+                disabled={stopping}
+                className="ml-auto rounded-md border border-red-400/40 px-3 py-1 text-xs text-red-300 hover:bg-red-400/10 disabled:opacity-50"
+              >
+                {stopping ? "Stopping…" : "■ Stop run"}
+              </button>
+            )}
           </div>
+          {run.parent && (
+            <p className="mb-2 text-xs text-white/40">
+              Started from step {run.parent.fromStep} of{" "}
+              <button onClick={() => onOpen(run.parent!.id)} className="font-mono text-sky-300 hover:underline">
+                {run.parent.id}
+              </button>
+              ;{" "}
+              {run.parent.fromStep === 1 ? "every step re-rendered" : run.parent.fromStep === 2 ? "step 1 kept" : `steps 1–${run.parent.fromStep - 1} kept`}.
+            </p>
+          )}
           {run.final ? (
             <FinalPlayer run={run} />
           ) : (
@@ -270,7 +308,7 @@ function RunView({ id }: { id: string }) {
       </section>
 
       {run.steps.map((s) => (
-        <StepCard key={s.index} runId={id} step={s} />
+        <StepCard key={s.index} runId={id} step={s} canFork={!live} onFork={fork} />
       ))}
     </div>
   );
@@ -410,8 +448,21 @@ const STATUS_STYLE: Record<StepState["status"], string> = {
   failed: "bg-red-400/20 text-red-300",
 };
 
-function StepCard({ runId, step }: { runId: string; step: StepState }) {
+function StepCard({
+  runId,
+  step,
+  canFork,
+  onFork,
+}: {
+  runId: string;
+  step: StepState;
+  canFork: boolean;
+  onFork: (fromStep: number, feedback: string) => Promise<string | null>; // resolves to an error message, if any
+}) {
   const [showScript, setShowScript] = useState(false);
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
   return (
     <section className="rounded-2xl border border-white/10 bg-white/[0.02] p-5">
       <div className="mb-3 flex flex-wrap items-center gap-3">
@@ -433,6 +484,44 @@ function StepCard({ runId, step }: { runId: string; step: StepState }) {
         <pre className="mb-4 max-h-80 overflow-auto rounded-lg bg-black/50 p-3 text-xs text-white/70">
           {JSON.stringify(step.caption, null, 2)}
         </pre>
+      )}
+      {!!step.feedback?.length && (
+        <div className="mb-4 rounded-lg border border-sky-400/30 bg-sky-400/[0.05] p-3 text-xs text-sky-100/80">
+          <span className="mb-1 block uppercase tracking-wide text-sky-300/80">Reviewer feedback (checked as “FIXED:”)</span>
+          {step.feedback.map((f, i) => (
+            <span key={i} className="block">“{f}”</span>
+          ))}
+        </div>
+      )}
+      {canFork && (
+        <div className="mb-4 flex flex-col gap-2 rounded-lg bg-white/[0.03] p-3 md:flex-row md:items-start">
+          <textarea
+            value={note}
+            onChange={(e) => setNote(e.target.value)}
+            rows={2}
+            placeholder={`Feedback on step ${step.index + 1} (optional), e.g. “he never actually pulls the pin out”`}
+            className="flex-1 resize-y rounded-md border border-white/10 bg-black/40 p-2 text-sm text-white/80 placeholder:text-white/25"
+          />
+          <div className="flex flex-col gap-1">
+            <button
+              disabled={busy}
+              onClick={async () => {
+                setBusy(true);
+                setErr("");
+                const e = await onFork(step.index + 1, note);
+                setBusy(false);
+                if (e) setErr(e);
+              }}
+              className="rounded-md bg-sky-500/80 px-3 py-2 text-xs font-medium text-white hover:bg-sky-500 disabled:opacity-50"
+            >
+              {busy ? "Starting…" : `↻ Re-run from step ${step.index + 1}`}
+            </button>
+            <span className="text-[10px] text-white/35">
+              {step.index > 0 ? `keeps steps 1–${step.index}, new run` : "re-renders every step, new run"}
+            </span>
+            {err && <span className="text-[11px] text-red-300">{err}</span>}
+          </div>
+        </div>
       )}
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
         {step.candidates.map((c) => (

@@ -5,18 +5,26 @@ import { compileProcedure, regroundInit, repairStep, stepCaption, widenOpening }
 import { captionRun } from "./captions";
 import { cropRegion, stitch } from "./ffmpeg";
 import { render } from "./reactor";
-import { type Candidate, log, type RunState, runDir, save, type StepState } from "./store";
+import { type Candidate, log, type RunState, runDir, save, type StepState, stops } from "./store";
 import { toBox, verifyClip } from "./verify";
 
 const MAX_ATTEMPTS = 2; // original script + one repaired script
 
+class Stopped extends Error {}
+
 export async function runPipeline(run: RunState) {
   const root = runDir(run.id);
   const rel = (p: string) => relative(root, p);
+  const ctl = new AbortController();
+  stops.set(run.id, ctl);
+  const halt = () => {
+    if (ctl.signal.aborted) throw new Stopped();
+  };
+  const photo = join(root, run.photo);
   try {
+   if (!run.steps.length) {
     // 1. COMPILE
     log(run, "compiling procedure into world-model scripts");
-    const photo = join(root, run.photo);
     const { plan, attempts, errorsFixed } = await compileProcedure(run.procedure, photo, (m) => log(run, m));
     run.title = plan.title;
     run.compile = { attempts, errorsFixed };
@@ -48,11 +56,19 @@ export async function runPipeline(run: RunState) {
       candidates: [],
     }));
     log(run, `compiled ${run.steps.length} steps (${attempts} pass${attempts > 1 ? "es" : ""}, ${errorsFixed.length} rule violations fixed)`);
+   }
 
     // 2. RENDER -> VERIFY -> REPAIR, step by step (each step starts from the previous chosen clip)
     run.status = "rendering";
     let startFrame = photo;
     for (const step of run.steps) {
+      const kept = step.chosen && step.candidates.find((c) => c.id === step.chosen);
+      if (kept && step.status !== "pending") {
+        // kept from the run this one was forked from: just continue from its last frame
+        startFrame = join(root, kept.lastFrame!);
+        continue;
+      }
+      halt();
       step.status = "running";
       step.startFrame = rel(startFrame);
       if (step.index > 0) {
@@ -64,11 +80,13 @@ export async function runPipeline(run: RunState) {
           log(run, `step ${step.index + 1}: previous step ended in a close-up (${Math.round(g.actorHeight * 100)}% of frame); opening with a pull-back`);
         }
       }
-      const winner = await runStep(run, step, startFrame);
+      halt();
+      const winner = await runStep(run, step, startFrame, ctl.signal);
       startFrame = join(root, winner.lastFrame!);
     }
 
     // 3. STITCH + REPORT
+    halt();
     run.status = "stitching";
     save(run);
     const chosen = run.steps.map((s) => join(root, s.candidates.find((c) => c.id === s.chosen)!.video!));
@@ -87,22 +105,46 @@ export async function runPipeline(run: RunState) {
       stepsTotal: run.steps.length,
       checksPassed: allChecks.filter((c) => c.visible && c.confidence >= 0.6).length,
       checksTotal: allChecks.length,
-      renders: run.steps.reduce((n, s) => n + s.candidates.length, 0),
+      // renders made by THIS run (a fork inherits the earlier steps' clips)
+      renders: run.steps.slice((run.parent?.fromStep ?? 1) - 1).reduce((n, s) => n + s.candidates.length, 0),
       repairs: run.steps.reduce((n, s) => n + s.history.length, 0),
       seconds: Math.round((Date.now() - run.createdAt) / 1000),
     };
     run.status = "done";
     log(run, `done: ${run.report.stepsVerified}/${run.report.stepsTotal} steps verified`);
   } catch (err) {
-    run.status = "error";
-    run.error = err instanceof Error ? err.message : String(err);
-    log(run, `error: ${run.error}`);
+    if (err instanceof Stopped || ctl.signal.aborted) {
+      for (const s of run.steps) if (s.status === "running") s.status = "pending";
+      run.status = "stopped";
+      log(run, "stopped by user. Finished steps are kept; start a new run from any step to continue. Clips already submitted to Reactor still finish on their side.");
+    } else {
+      run.status = "error";
+      run.error = err instanceof Error ? err.message : String(err);
+      log(run, `error: ${run.error}`);
+    }
+  } finally {
+    stops.delete(run.id);
   }
 }
 
-async function runStep(run: RunState, step: StepState, startFrame: string): Promise<Candidate> {
+async function runStep(run: RunState, step: StepState, startFrame: string, signal: AbortSignal): Promise<Candidate> {
   const root = runDir(run.id);
+  const halt = () => {
+    if (signal.aborted) throw new Stopped();
+  };
+  // Reviewer feedback: rewrite the script around it before the first render.
+  if (step.feedback?.length) {
+    log(run, `step ${step.index + 1}: revising script from reviewer feedback`);
+    const notes = step.feedback.map((f) => `HUMAN REVIEWER, about the previous take of this step: ${f}`);
+    const revised = await repairStep(step.caption, step.seconds, step.instruction, notes);
+    halt();
+    if (revised.caption) {
+      step.history.push({ attempt: 0, reason: `reviewer feedback: ${step.feedback.join(" | ")}`, caption: step.caption });
+      step.caption = revised.caption;
+    } else log(run, `step ${step.index + 1}: could not revise from feedback (${revised.errors.slice(0, 2).join("; ")}); using the previous script`);
+  }
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+    halt();
     step.attempts = attempt;
     const caption = step.caption;
     const errs = validateCaption(caption, step.seconds);
@@ -115,7 +157,8 @@ async function runStep(run: RunState, step: StepState, startFrame: string): Prom
       return c;
     });
     save(run);
-    await Promise.all(batch.map((c) => renderAndVerify(run, step, c, caption, startFrame, root)));
+    await Promise.all(batch.map((c) => renderAndVerify(run, step, c, caption, startFrame, root, signal)));
+    halt();
 
     const done = batch.filter((c) => c.status === "done");
     const best = [...done].sort((a, b) => (b.score ?? 0) - (a.score ?? 0))[0];
@@ -160,6 +203,7 @@ async function renderAndVerify(
   caption: Caption,
   startFrame: string,
   root: string,
+  signal: AbortSignal,
 ) {
   const outDir = join(root, `step${step.index + 1}`, c.id);
   await mkdir(outDir, { recursive: true });
@@ -167,7 +211,8 @@ async function renderAndVerify(
     c.status = "rendering";
     save(run);
     await copyFile(startFrame, join(outDir, "start.png"));
-    const r = await render({ caption: serializeCaption(caption), seconds: step.seconds, seed: c.seed, startingFrame: startFrame, outDir });
+    const r = await render({ caption: serializeCaption(caption), seconds: step.seconds, seed: c.seed, startingFrame: startFrame, outDir, signal });
+    if (signal.aborted) throw new Error("stopped by user");
     c.video = relative(root, r.video);
     c.lastFrame = relative(root, r.lastFrame);
     c.renderMs = r.ms;
@@ -182,6 +227,7 @@ async function renderAndVerify(
       runRoot: root,
       sceneChecks: step.sceneChecks,
       landmarks: (run.landmarks ?? []).map((l) => ({ ...l, crop: join(root, l.crop) })),
+      reviewerNotes: step.feedback,
     });
     Object.assign(c, v, { status: "done" });
   } catch (err) {

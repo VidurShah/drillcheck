@@ -13,6 +13,7 @@ export interface RenderInput {
   seed: number;
   startingFrame: string; // local path
   outDir: string;
+  signal?: AbortSignal; // stop: no new submissions, stop waiting on running ones
 }
 export interface RenderOutput {
   video: string;
@@ -22,7 +23,14 @@ export interface RenderOutput {
   ms: number;
 }
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const sleep = (ms: number, signal?: AbortSignal) =>
+  new Promise<void>((r) => {
+    const t = setTimeout(r, ms);
+    signal?.addEventListener("abort", () => (clearTimeout(t), r()), { once: true });
+  });
+const halt = (signal?: AbortSignal) => {
+  if (signal?.aborted) throw new Error("stopped by user");
+};
 const auth = () => ({ authorization: `Bearer ${process.env.REACTOR_API_KEY}` });
 
 // ---- rate limit: token bucket, burst 3, refill 10/min (Reactor defaults) ----
@@ -81,11 +89,13 @@ export async function render(input: RenderInput): Promise<RenderOutput> {
 
 async function renderLive(i: RenderInput): Promise<RenderOutput> {
   const t0 = Date.now();
+  halt(i.signal);
   const fileId = await upload(i.startingFrame);
 
   let id: string | undefined;
   for (let attempt = 0; attempt < 5 && !id; attempt++) {
     await acquire();
+    halt(i.signal); // never submit a new generation after a stop
     const res = await fetch(`${BASE}/generations`, {
       method: "POST",
       headers: { ...auth(), "content-type": "application/json" },
@@ -95,7 +105,7 @@ async function renderLive(i: RenderInput): Promise<RenderOutput> {
       }),
     });
     if (res.status === 429) {
-      await sleep(Number(res.headers.get("retry-after") ?? 10) * 1000);
+      await sleep(Number(res.headers.get("retry-after") ?? 10) * 1000, i.signal);
       continue;
     }
     // Never blindly resubmit on other errors: the generation may already be running.
@@ -106,6 +116,7 @@ async function renderLive(i: RenderInput): Promise<RenderOutput> {
 
   const deadline = Date.now() + 15 * 60_000;
   for (;;) {
+    halt(i.signal); // Reactor has no cancel endpoint: the generation finishes on their side, we stop waiting
     if (Date.now() > deadline) throw new Error(`generation ${id} timed out`);
     const res = await fetch(`${BASE}/generations/${id}`, { headers: auth() });
     // 429/503 are failed polls, not failed generations: keep waiting.
@@ -130,14 +141,15 @@ async function renderLive(i: RenderInput): Promise<RenderOutput> {
       return { video, lastFrame, resultJson, generationId: id, ms: Date.now() - t0 };
     }
     const ra = Number(res.headers.get("retry-after"));
-    await sleep(ra > 0 ? ra * 1000 : 5000);
+    await sleep(ra > 0 ? ra * 1000 : 5000, i.signal);
   }
 }
 
 /** Fake clip: a slow push-in on the start frame. Exercises the pipeline end to end. */
 async function renderMock(i: RenderInput): Promise<RenderOutput> {
   const t0 = Date.now();
-  await sleep(1500 + Math.random() * 2500);
+  await sleep(1500 + Math.random() * 2500, i.signal);
+  halt(i.signal);
   const frames = i.seconds * 24 + 1;
   const drift = (i.seed % 3) - 1; // seeds look slightly different
   const video = join(i.outDir, "output.mp4");

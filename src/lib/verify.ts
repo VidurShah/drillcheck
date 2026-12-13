@@ -89,6 +89,7 @@ export async function verifyClip(opts: {
   reference: string; // the start frame this clip was rendered from
   sceneChecks?: SceneCheck[];
   landmarks?: Landmark[]; // crop paths absolute
+  reviewerNotes?: string[]; // human feedback on a previous take: the new clip must fix each
   outDir: string;
   runRoot: string;
 }) {
@@ -106,6 +107,15 @@ export async function verifyClip(opts: {
       technique: [],
     });
   }
+  for (const note of opts.reviewerNotes ?? [])
+    real.push({
+      scene: true,
+      action: `FIXED: ${note}`,
+      range: `0 to ${T}`,
+      times: [0.2 * T, 0.55 * T, T - 0.2],
+      window: [0, T],
+      technique: [],
+    });
   const canarySlot = Math.floor(Math.random() * (real.length + 1));
   const canaryAt = real[Math.min(canarySlot, real.length - 1)]?.times ?? [0.5, opts.seconds / 2, opts.seconds - 0.5];
   const specs: (CheckSpec & { canary?: boolean })[] = [...real];
@@ -126,7 +136,9 @@ export async function verifyClip(opts: {
         `object must be visible and in the described position or state; a person merely holding the tool does not count. ` +
         `Checks starting with "SCENE:" are facts about the scene, not a person: judge them directly (box_2d may be null). ` +
         `Some checks come with a LANDMARK crop from the original photo: the check passes only if it happens at THAT object, in its ` +
-        `place in the room; a similar-looking object elsewhere, or one that newly appeared, does NOT count.\n\nREFERENCE: the scene the clip started from.`,
+        `place in the room; a similar-looking object elsewhere, or one that newly appeared, does NOT count. ` +
+        `Checks starting with "FIXED:" quote a human reviewer's complaint about an earlier take: visible = true only if THIS clip ` +
+        `clearly no longer has that problem.\n\nREFERENCE: the scene the clip started from.`,
     },
     await imagePart(opts.reference),
   ];
