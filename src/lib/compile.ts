@@ -54,7 +54,8 @@ Design rules for VERIFIABLE training video:
 - Every contained action must be something a strict reviewer could confirm from 2-3 still frames. Give each action at least 1.5 seconds.
 - At most 3 actions per step. Prefer one subject (a worker) unless the procedure needs more.
 - If no person is in the photo, step 1 must begin with <|Subject1|> walking into frame.
-- FRAMING IS CRITICAL: during every action the acting person must fill at least 1/3 of the frame height. If the photo is a wide or
+- FRAMING IS CRITICAL: during every action the acting person must fill at least 1/3 of the frame height
+  (but see MEASURED TECHNIQUE below: those actions need the whole body visible). If the photo is a wide or
   distant view, begin step 1 with dolly_forward / zoom_in toward where the action happens, and keep the camera close afterwards.
 - Use camera motion purposefully (zoom_in or dolly_forward toward the key object during the key action), otherwise static.
 - Keep descriptions concise: the whole caption for one step must stay under ~1300 tokens.
@@ -62,8 +63,11 @@ Design rules for VERIFIABLE training video:
 
 MEASURED TECHNIQUE: each contained action may carry "technique": a list of primitive names. These are checked by
 pose estimation (joint angles) over the action's time range, so they catch an action done the WRONG way.
-Attach them ONLY to actions that ARE the safety lesson (how to bend, lift, hold, turn). NEVER attach them to staging
-such as entering the frame, walking to a position, or standing around: those are checked visually only.
+Attach a primitive ONLY when the PROCEDURE TEXT ITSELF instructs that body mechanic (e.g. it says "bend your knees",
+"keep your back straight", "lift with your legs", "don't twist"). Never infer body-mechanics lessons the procedure does not state,
+and never attach them to staging (entering the frame, walking to a position, standing). Most procedures need none.
+An action that carries technique must keep the WHOLE BODY in frame, head to feet, for its entire duration
+(the person about 50-80% of frame height); pose estimation cannot measure legs that are cropped out.
 An action with technique must span the WHOLE motion (e.g. a lift_with_legs action runs from fully crouched to fully standing)
 and last at least 2 seconds. Only use these names:
 ${PRIMITIVE_CATALOG}
@@ -167,7 +171,8 @@ export async function repairStep(caption: Caption, seconds: number, instruction:
             `simplify it, make the motion larger and slower, give it more time, and move the camera closer (zoom_in / dolly_forward) during it. ` +
             `If a measured technique failed, the motion itself must change: script it explicitly as a full, slow, exaggerated movement ` +
             `(e.g. "starts fully crouched with knees deeply bent, then slowly straightens the legs to stand"). ` +
-            `Keep the same subjects, the same procedural meaning, and the same "technique" lists on the equivalent actions.\nSTEP INSTRUCTION: ${instruction}\n` +
+            `Keep the same subjects, the same procedural meaning, and the same "technique" lists on the equivalent actions. ` +
+            `NEVER add actions the STEP INSTRUCTION does not describe just to make a check pass.\nSTEP INSTRUCTION: ${instruction}\n` +
             `CURRENT CAPTION:\n${JSON.stringify(caption)}\n` +
             (lastErrors.length
               ? `\nYOUR PREVIOUS REWRITE BROKE THESE RULES, fix them:\n${lastErrors.map((e) => `- ${e}`).join("\n")}\n`
@@ -180,6 +185,17 @@ export async function repairStep(caption: Caption, seconds: number, instruction:
     );
     const next = normalizeCaption({ ...caption, events: fix.events as CaptionEvent[] });
     lastErrors = validateCaption(next, seconds);
+    // Repair may change HOW an action is staged, never WHAT is taught: technique lists must survive unchanged.
+    const sig = (c: Caption) =>
+      c.events
+        .flatMap((e) => e.contained_actions.map((a) => [...(a.technique ?? [])].sort().join("+")))
+        .filter(Boolean)
+        .sort()
+        .join("|");
+    if (sig(next) !== sig(caption))
+      lastErrors.push(
+        `technique lists changed (was "${sig(caption) || "none"}", now "${sig(next) || "none"}"); keep exactly the same technique lists on the equivalent actions and do not add steps the procedure does not contain`,
+      );
     if (!lastErrors.length) return { caption: next, errors: [] };
   }
   return { caption: null, errors: lastErrors };

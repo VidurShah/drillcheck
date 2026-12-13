@@ -68,6 +68,8 @@ export interface RunState {
   compile?: { attempts: number; errorsFixed: string[] };
   logs: { t: number; msg: string }[];
   final?: string;
+  captioned?: string; // final video with burned-in step captions
+  cues?: { start: number; end: number; step: number; stepTitle: string; status: string; text: string }[];
   report?: {
     stepsVerified: number;
     stepsTotal: number;

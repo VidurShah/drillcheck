@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { Candidate, CheckResult, RunState, StepState } from "@/lib/store";
 
 const SAMPLE = `How to use a portable fire extinguisher (PASS):
@@ -141,6 +141,15 @@ function NewRun({ onStart }: { onStart: (id: string) => void }) {
 
 function History({ onOpen }: { onOpen: (id: string) => void }) {
   const [list, setList] = useState<RunSummary[] | null>(null);
+  const [confirming, setConfirming] = useState<string | null>(null);
+  async function remove(id: string) {
+    const r = await fetch(`/api/runs/${id}`, { method: "DELETE" });
+    if (r.ok) setList((l) => l?.filter((x) => x.id !== id) ?? null);
+    else alertInline(id, (await r.json().catch(() => ({}))).error ?? "delete failed");
+    setConfirming(null);
+  }
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const alertInline = (id: string, msg: string) => setErrors((e) => ({ ...e, [id]: msg }));
   useEffect(() => {
     fetch("/api/runs", { cache: "no-store" })
       .then((r) => r.json())
@@ -153,11 +162,29 @@ function History({ onOpen }: { onOpen: (id: string) => void }) {
       <h2 className="mb-3 text-sm font-medium uppercase tracking-wide text-white/40">Past runs</h2>
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         {list.map((r) => (
-          <button
+          <div
             key={r.id}
+            role="button"
+            tabIndex={0}
             onClick={() => onOpen(r.id)}
-            className="overflow-hidden rounded-xl border border-white/10 bg-white/[0.02] text-left hover:border-emerald-400/60"
+            onKeyDown={(e) => e.key === "Enter" && onOpen(r.id)}
+            className="group relative cursor-pointer overflow-hidden rounded-xl border border-white/10 bg-white/[0.02] text-left hover:border-emerald-400/60"
           >
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                if (confirming === r.id) void remove(r.id);
+                else setConfirming(r.id);
+              }}
+              onMouseLeave={() => confirming === r.id && setConfirming(null)}
+              className={`absolute right-2 top-2 z-10 rounded-md px-2 py-1 text-xs font-medium transition-opacity ${
+                confirming === r.id
+                  ? "bg-red-500 text-white opacity-100"
+                  : "bg-black/70 text-white/70 opacity-0 hover:text-white group-hover:opacity-100"
+              }`}
+            >
+              {confirming === r.id ? "Delete run?" : "✕"}
+            </button>
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img src={fileUrl(r.id, r.photo)} alt="" className="aspect-video w-full object-cover opacity-80" />
             <div className="p-3">
@@ -170,8 +197,9 @@ function History({ onOpen }: { onOpen: (id: string) => void }) {
                 </span>
                 <span className="ml-auto">{new Date(r.createdAt).toLocaleString([], { dateStyle: "short", timeStyle: "short" })}</span>
               </div>
+              {errors[r.id] && <div className="mt-1 text-xs text-red-400">{errors[r.id]}</div>}
             </div>
-          </button>
+          </div>
         ))}
       </div>
     </section>
@@ -213,7 +241,7 @@ function RunView({ id }: { id: string }) {
             <span className="text-xs text-white/40">{run.status}{live && "…"}</span>
           </div>
           {run.final ? (
-            <video src={fileUrl(id, run.final)} controls className="w-full rounded-xl bg-black" />
+            <FinalPlayer run={run} />
           ) : (
             // eslint-disable-next-line @next/next/no-img-element
             <img src={fileUrl(id, run.photo)} alt="" className="w-full rounded-xl opacity-60" />
@@ -221,6 +249,7 @@ function RunView({ id }: { id: string }) {
         </div>
         <div className="flex flex-col gap-4">
           {run.report && <Report run={run} />}
+          {run.final && <StepList run={run} />}
           {run.error && <p className="rounded-lg bg-red-500/10 p-3 text-sm text-red-300">{run.error}</p>}
           <Log run={run} />
         </div>
@@ -229,6 +258,101 @@ function RunView({ id }: { id: string }) {
       {run.steps.map((s) => (
         <StepCard key={s.index} runId={id} step={s} />
       ))}
+    </div>
+  );
+}
+
+// Player time is shared with the step list so the list follows the video and can seek it.
+const player = {
+  listeners: new Set<(t: number) => void>(),
+  video: null as HTMLVideoElement | null,
+  seek(t: number) {
+    if (this.video) {
+      this.video.currentTime = t + 0.01;
+      void this.video.play();
+    }
+  },
+};
+
+function FinalPlayer({ run }: { run: RunState }) {
+  const [burned, setBurned] = useState(true);
+  const ref = useRef<HTMLVideoElement>(null);
+  const src = burned && run.captioned ? run.captioned : run.final!;
+  useEffect(() => {
+    player.video = ref.current;
+  });
+  return (
+    <div>
+      <video
+        ref={ref}
+        key={src}
+        src={fileUrl(run.id, src)}
+        controls
+        className="w-full rounded-xl bg-black"
+        onTimeUpdate={(e) => player.listeners.forEach((l) => l(e.currentTarget.currentTime))}
+      />
+      <div className="mt-2 flex flex-wrap items-center gap-3 text-xs text-white/50">
+        {run.captioned && (
+          <label className="flex cursor-pointer items-center gap-1.5">
+            <input type="checkbox" checked={burned} onChange={(e) => setBurned(e.target.checked)} />
+            step captions on video
+          </label>
+        )}
+        <span className="ml-auto flex gap-3">
+          {run.captioned && (
+            <a className="hover:text-white" href={fileUrl(run.id, run.captioned)} download>
+              ↓ captioned mp4
+            </a>
+          )}
+          <a className="hover:text-white" href={fileUrl(run.id, run.final)} download>
+            ↓ clean mp4
+          </a>
+          {run.cues && (
+            <a className="hover:text-white" href={fileUrl(run.id, "captions.vtt")} download>
+              ↓ subtitles (.vtt)
+            </a>
+          )}
+        </span>
+      </div>
+    </div>
+  );
+}
+
+function StepList({ run }: { run: RunState }) {
+  const [t, setT] = useState(0);
+  useEffect(() => {
+    const l = (x: number) => setT(x);
+    player.listeners.add(l);
+    return () => void player.listeners.delete(l);
+  }, []);
+  const steps = useMemo(
+    () =>
+      run.steps.map((s, i) => {
+        const start = run.steps.slice(0, i).reduce((n, p) => n + p.seconds, 0);
+        return { ...s, start, end: start + s.seconds };
+      }),
+    [run.steps],
+  );
+  const cue = run.cues?.find((c) => t >= c.start && t < c.end);
+  return (
+    <div className="rounded-xl border border-white/10 bg-white/[0.02] p-2">
+      {steps.map((s) => {
+        const active = t >= s.start && t < s.end;
+        return (
+          <button
+            key={s.index}
+            onClick={() => player.seek(s.start)}
+            className={`block w-full rounded-lg p-2.5 text-left transition-colors ${active ? "bg-emerald-400/10" : "hover:bg-white/[0.04]"}`}
+          >
+            <span className="flex items-center gap-2">
+              <span className={`font-mono text-xs ${active ? "text-emerald-300" : "text-white/35"}`}>{s.index + 1}</span>
+              <span className={`text-sm ${active ? "font-medium text-white" : "text-white/70"}`}>{s.title}</span>
+              <span className={`ml-auto rounded px-1.5 text-[10px] uppercase ${STATUS_STYLE[s.status]}`}>{s.status}</span>
+            </span>
+            {active && cue?.text && <span className="mt-1 block pl-5 text-xs text-white/55">{cue.text}</span>}
+          </button>
+        );
+      })}
     </div>
   );
 }

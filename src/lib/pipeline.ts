@@ -2,6 +2,7 @@ import { copyFile, mkdir } from "node:fs/promises";
 import { join, relative } from "node:path";
 import { type Caption, serializeCaption, validateCaption } from "./caption";
 import { compileProcedure, regroundInit, repairStep, stepCaption } from "./compile";
+import { captionRun } from "./captions";
 import { stitch } from "./ffmpeg";
 import { render } from "./reactor";
 import { type Candidate, log, type RunState, runDir, save, type StepState } from "./store";
@@ -52,6 +53,12 @@ export async function runPipeline(run: RunState) {
     const chosen = run.steps.map((s) => join(root, s.candidates.find((c) => c.id === s.chosen)!.video!));
     await stitch(chosen, join(root, "concat.txt"), join(root, "final.mp4"));
     run.final = "final.mp4";
+    try {
+      run.cues = await captionRun(run, root);
+      run.captioned = "final_captioned.mp4";
+    } catch (err) {
+      log(run, `captions failed (video still available): ${err instanceof Error ? err.message : err}`);
+    }
 
     const allChecks = run.steps.flatMap((s) => s.candidates.find((c) => c.id === s.chosen)?.checks ?? []);
     run.report = {
