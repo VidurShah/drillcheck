@@ -28,6 +28,10 @@ const zPlan = z.object({
         instruction: z.string(),
         seconds: z.number().int().min(5).max(10),
         events: z.array(zEvent).min(1),
+        scene_checks: z
+          .array(z.object({ text: z.string(), when: z.enum(["throughout", "end"]) }))
+          .optional()
+          .default([]),
       }),
     )
     .min(1)
@@ -60,6 +64,13 @@ Design rules for VERIFIABLE training video:
 - Use camera motion purposefully (zoom_in or dolly_forward toward the key object during the key action), otherwise static.
 - Keep descriptions concise: the whole caption for one step must stay under ~1300 tokens.
 - init_frame_visual_description describes ONLY the photo as a still image: no actions, no future, no camera movement, no subject ids.
+
+SCENE CHECKS: the hazard or objects the procedure depends on (a fire, a spill, a patient, the tool) must actually be on screen.
+- If the procedure mentions one that is NOT in the photo, step 1's first event must explicitly introduce it
+  (e.g. "a small fire flares up in the metal bin on the floor"), and later event descriptions keep mentioning it.
+- For each step, add "scene_checks": short visual facts that must hold, each {"text", "when": "throughout" | "end"}.
+  Use "throughout" for things that must stay visible (e.g. "flames are visible in the metal pan") and "end" for results
+  (e.g. "the fire is out, no flames remain"). Only state what a camera can see.
 
 MEASURED TECHNIQUE: each contained action may carry "technique": a list of primitive names. These are checked by
 pose estimation (joint angles) over the action's time range, so they catch an action done the WRONG way.
@@ -99,7 +110,7 @@ export async function compileProcedure(procedure: string, photoPath: string, onL
           `The image is the REAL location where the procedure will be shown (this is the first frame of the video).\n` +
           FORMAT_RULES +
           DESIGN_RULES +
-          `\nReturn JSON: {"title","video_style","lighting","perspective_view","init_frame_visual_description","subjects":[{"subject_id","display_name","subject_attribute"}],"steps":[{"title","instruction","seconds","events":[...]}]}\n` +
+          `\nReturn JSON: {"title","video_style","lighting","perspective_view","init_frame_visual_description","subjects":[{"subject_id","display_name","subject_attribute"}],"steps":[{"title","instruction","seconds","events":[...],"scene_checks":[{"text","when"}]}]}\n` +
           `video_style must state that each clip is one continuous shot, realistic.\n\nPROCEDURE:\n${procedure}`,
       },
       photo,
@@ -137,21 +148,37 @@ export async function compileProcedure(procedure: string, photoPath: string, onL
 }
 
 /** For step k>1: describe the ACTUAL frame we will start from, so the script matches reality. */
-export async function regroundInit(framePath: string): Promise<string> {
+/** For step k>1: describe the ACTUAL frame we will start from, and how big the main person is in it. */
+export async function regroundInit(framePath: string): Promise<{ description: string; actorHeight: number | null }> {
   const r = await geminiJson(
     [
       {
         text:
           `Describe this image as a single still frame for a video model's init_frame_visual_description: ` +
           `people (appearance, pose, what they hold), objects, layout, setting. No future actions, no camera movement, ` +
-          `no subject ids. 2-4 sentences. Return {"description": "..."}`,
+          `no subject ids. 2-4 sentences. Also give "box_2d", the main person's bounding box as [ymin, xmin, ymax, xmax] on a 0-1000 scale, ` +
+          `or null if there is no person. Return {"description": "...", "box_2d": [...] | null}`,
       },
       await imagePart(framePath),
     ],
-    z.object({ description: z.string() }),
+    z.object({ description: z.string(), box_2d: z.array(z.number()).length(4).nullable().optional() }),
     { temperature: 0.2 },
   );
-  return r.description;
+  const b = r.box_2d ?? null;
+  const scale = b && b.every((n) => n <= 1) ? 1 : 1000;
+  const actorHeight = b ? Math.max(0, Math.min(1, b[2] / scale) - Math.max(0, b[0] / scale)) : null;
+  return { description: r.description, actorHeight };
+}
+
+/** Open the step with a pull-back so a close-up from the previous step does not trap the camera. */
+export function widenOpening(caption: Caption): Caption {
+  const events = caption.events.map((e, i) => {
+    if (i !== 0 || !e.camera_motion.length) return e;
+    const [first, ...rest] = e.camera_motion;
+    const tags = first.camera_motion.filter((t) => !["static", "dolly_forward", "zoom_in"].includes(t));
+    return { ...e, camera_motion: [{ ...first, camera_motion: ["dolly_backward", ...tags.filter((t) => t !== "dolly_backward")] }, ...rest] };
+  });
+  return { ...caption, events };
 }
 
 /** All seeds failed verification: rewrite the step so it is easier to render and to see. */
@@ -168,7 +195,10 @@ export async function repairStep(caption: Caption, seconds: number, instruction:
             `\nA video world model rendered this step several times and a reviewer could NOT see these actions:\n` +
             failures.map((f) => `- ${f}`).join("\n") +
             `\n\nRewrite ONLY the events for this ${seconds}s step so the required action is unmistakable on camera: ` +
-            `simplify it, make the motion larger and slower, give it more time, and move the camera closer (zoom_in / dolly_forward) during it. ` +
+            `simplify it, make the motion larger and slower, give it more time, and FIX THE FRAMING in whichever direction the failures need: ` +
+            `if the person or object is too small, move closer (zoom_in / dolly_forward); if the body, the tool, or the hazard is cropped ` +
+            `or out of frame, pull back (dolly_backward / zoom_out) so all of them are visible together. ` +
+            `If a scene check failed (e.g. the fire is not visible), make the event descriptions state it explicitly. ` +
             `If a measured technique failed, the motion itself must change: script it explicitly as a full, slow, exaggerated movement ` +
             `(e.g. "starts fully crouched with knees deeply bent, then slowly straightens the legs to stand"). ` +
             `Keep the same subjects, the same procedural meaning, and the same "technique" lists on the equivalent actions. ` +

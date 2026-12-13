@@ -47,6 +47,7 @@ export interface StepState {
   instruction: string;
   seconds: number;
   caption: Caption;
+  sceneChecks: { text: string; when: "throughout" | "end" }[];
   history: { attempt: number; reason: string; caption: Caption }[];
   status: "pending" | "running" | "verified" | "flagged" | "failed";
   attempts: number;

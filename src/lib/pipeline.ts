@@ -1,7 +1,7 @@
 import { copyFile, mkdir } from "node:fs/promises";
 import { join, relative } from "node:path";
 import { type Caption, serializeCaption, validateCaption } from "./caption";
-import { compileProcedure, regroundInit, repairStep, stepCaption } from "./compile";
+import { compileProcedure, regroundInit, repairStep, stepCaption, widenOpening } from "./compile";
 import { captionRun } from "./captions";
 import { stitch } from "./ffmpeg";
 import { render } from "./reactor";
@@ -26,6 +26,7 @@ export async function runPipeline(run: RunState) {
       instruction: s.instruction,
       seconds: s.seconds,
       caption: stepCaption(plan, s, plan.init_frame_visual_description),
+      sceneChecks: s.scene_checks ?? [],
       history: [],
       status: "pending",
       attempts: 0,
@@ -40,8 +41,13 @@ export async function runPipeline(run: RunState) {
       step.status = "running";
       step.startFrame = rel(startFrame);
       if (step.index > 0) {
-        step.caption = { ...step.caption, init_frame_visual_description: await regroundInit(startFrame) };
+        const g = await regroundInit(startFrame);
+        step.caption = { ...step.caption, init_frame_visual_description: g.description };
         log(run, `step ${step.index + 1}: re-grounded script on the actual previous frame`);
+        if (g.actorHeight !== null && g.actorHeight > 0.75) {
+          step.caption = widenOpening(step.caption);
+          log(run, `step ${step.index + 1}: previous step ended in a close-up (${Math.round(g.actorHeight * 100)}% of frame); opening with a pull-back`);
+        }
       }
       const winner = await runStep(run, step, startFrame);
       startFrame = join(root, winner.lastFrame!);
@@ -152,7 +158,15 @@ async function renderAndVerify(
     c.renderMs = r.ms;
     c.status = "verifying";
     save(run);
-    const v = await verifyClip({ video: r.video, caption, seconds: step.seconds, reference: startFrame, outDir, runRoot: root });
+    const v = await verifyClip({
+      video: r.video,
+      caption,
+      seconds: step.seconds,
+      reference: startFrame,
+      outDir,
+      runRoot: root,
+      sceneChecks: step.sceneChecks,
+    });
     Object.assign(c, v, { status: "done" });
   } catch (err) {
     c.status = "failed";

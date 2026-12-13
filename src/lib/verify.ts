@@ -23,6 +23,7 @@ const CANARIES = [
 ];
 
 interface CheckSpec {
+  scene?: boolean; // a scene fact (hazard visible, fire out), not a person's action: no actor-size gate
   action: string;
   range: string;
   times: number[];
@@ -83,10 +84,21 @@ export async function verifyClip(opts: {
   caption: Caption;
   seconds: number;
   reference: string; // the start frame this clip was rendered from
+  sceneChecks?: { text: string; when: "throughout" | "end" }[];
   outDir: string;
   runRoot: string;
 }) {
   const real = checksFor(opts.caption, opts.seconds);
+  const T = opts.seconds;
+  for (const sc of opts.sceneChecks ?? [])
+    real.push({
+      scene: true,
+      action: `SCENE: ${sc.text}`,
+      range: sc.when === "end" ? `${fmt(T - 1)} to ${T}` : `0 to ${T}`,
+      times: sc.when === "end" ? [T - 0.9, T - 0.5, T - 0.1] : [0.4, T / 2, T - 0.2],
+      window: sc.when === "end" ? [T - 1, T] : [0, T],
+      technique: [],
+    });
   const canarySlot = Math.floor(Math.random() * (real.length + 1));
   const canaryAt = real[Math.min(canarySlot, real.length - 1)]?.times ?? [0.5, opts.seconds / 2, opts.seconds - 0.5];
   const specs: (CheckSpec & { canary?: boolean })[] = [...real];
@@ -103,7 +115,9 @@ export async function verifyClip(opts: {
       text:
         `You are a strict reviewer of AI-generated SAFETY TRAINING video. A trainee will copy what they see, ` +
         `so only mark an action visible if the frames clearly show it being performed as described. ` +
-        `Plausible-but-not-shown = NOT visible.\n\nREFERENCE: the scene the clip started from.`,
+        `Plausible-but-not-shown = NOT visible. If an action involves an object (a pin, nozzle, hose, handle, box, fire), that ` +
+        `object must be visible and in the described position or state; a person merely holding the tool does not count. ` +
+        `Checks starting with "SCENE:" are facts about the scene, not a person: judge them directly (box_2d may be null).\n\nREFERENCE: the scene the clip started from.`,
     },
     await imagePart(opts.reference),
   ];
@@ -144,7 +158,7 @@ export async function verifyClip(opts: {
     const r = v.checks.find((c) => c.index === i);
     const box = toBox(r?.box_2d ?? null);
     const height = box ? box[3] - box[1] : 0;
-    const tooSmall = !!r?.visible && height < MIN_ACTOR_HEIGHT;
+    const tooSmall = !s.scene && !!r?.visible && height < MIN_ACTOR_HEIGHT;
     return [{
       index: i < canarySlot ? i : i - 1,
       action: s.action,
@@ -183,7 +197,9 @@ export async function verifyClip(opts: {
           const failed = res.rules.filter((r) => !r.pass);
           c.reason = res.measurable
             ? `measured technique failed: ${failed.map((r) => `${r.label}, measured ${r.measured}`).join("; ")}`
-            : "technique not measurable (body occluded or too small for pose estimation); camera must get closer with the whole body in frame";
+            : (c.actorHeight ?? 0) > 0.8
+              ? "technique not measurable: the body is cropped (legs or head out of frame); pull the camera back so the whole body is visible"
+              : "technique not measurable: the body is too small or occluded for pose estimation; move closer with the whole body in frame";
         }
       });
     } catch (err) {
