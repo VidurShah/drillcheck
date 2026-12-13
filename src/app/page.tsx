@@ -463,22 +463,41 @@ function StepCard({
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
+  // null = follow the status (open while it needs attention); a click pins it open/closed
+  const [pinned, setPinned] = useState<boolean | null>(null);
+  const open = pinned ?? (step.status === "running" || step.status === "flagged" || step.status === "failed");
+  const chosen = step.candidates.find((c) => c.id === step.chosen);
+  const checks = chosen?.checks ?? [];
+  const passed = checks.filter((k) => k.visible && k.confidence >= 0.6).length;
   return (
     <section className="rounded-2xl border border-white/10 bg-white/[0.02] p-5">
-      <div className="mb-3 flex flex-wrap items-center gap-3">
-        <span className="font-mono text-sm text-white/40">STEP {step.index + 1}</span>
-        <h3 className="font-semibold">{step.title}</h3>
+      <div className={`flex flex-wrap items-center gap-3 ${open ? "mb-3" : ""}`}>
+        <button
+          onClick={() => setPinned(!open)}
+          aria-expanded={open}
+          className="flex items-center gap-3 text-left hover:opacity-80"
+        >
+          <span className={`text-white/40 transition-transform ${open ? "rotate-90" : ""}`}>▶</span>
+          <span className="font-mono text-sm text-white/40">STEP {step.index + 1}</span>
+          <h3 className="font-semibold">{step.title}</h3>
+        </button>
         <span className={`rounded px-2 py-0.5 text-xs font-medium uppercase ${STATUS_STYLE[step.status]}`}>
           {step.status}
         </span>
         <span className="text-xs text-white/40">
           {step.seconds}s · attempt {step.attempts || 0}
           {step.history.length > 0 && " · script repaired"}
+          {checks.length > 0 && ` · ${passed}/${checks.length} checks`}
+          {step.candidates.length > 0 && ` · ${step.candidates.length} take${step.candidates.length > 1 ? "s" : ""}`}
         </span>
-        <button onClick={() => setShowScript((v) => !v)} className="ml-auto text-xs text-white/50 hover:text-white">
-          {showScript ? "hide" : "show"} script
-        </button>
+        {open && (
+          <button onClick={() => setShowScript((v) => !v)} className="ml-auto text-xs text-white/50 hover:text-white">
+            {showScript ? "hide" : "show"} script
+          </button>
+        )}
       </div>
+      {open && (
+        <>
       <p className="mb-4 text-sm text-white/60">{step.instruction}</p>
       {showScript && (
         <pre className="mb-4 max-h-80 overflow-auto rounded-lg bg-black/50 p-3 text-xs text-white/70">
@@ -528,6 +547,8 @@ function StepCard({
           <CandidateCard key={c.id} runId={runId} c={c} chosen={step.chosen === c.id} />
         ))}
       </div>
+        </>
+      )}
     </section>
   );
 }

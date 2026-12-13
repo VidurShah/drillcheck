@@ -75,6 +75,8 @@ SCENE CHECKS: the hazard or objects the procedure depends on (a fire, a spill, a
 - For each step, add "scene_checks": short visual facts that must hold, each {"text", "when": "throughout" | "end"}.
   Use "throughout" for things that must stay visible (e.g. "flames are visible in the metal pan") and "end" for results
   (e.g. "the fire is out, no flames remain"). Only state what a camera can see.
+  "throughout" means TRUE IN EVERY FRAME from 0s: anything that starts partway through the step (water begins to flow
+  once a handle is pulled, the fire goes out) is an "end" check, never "throughout".
 
 LANDMARKS: this video is specific to THIS location. List in "landmarks" every object or place IN THE PHOTO that the
 procedure refers to (safety shower, eyewash, exit door, emergency stop, the machine): {"id": "L1", "name": a short
