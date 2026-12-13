@@ -14,6 +14,9 @@ export interface CheckResult {
   box?: number[]; // normalized [x0,y0,x1,y1] of the actor in the last sampled frame
   actorHeight?: number;
   modelSaidVisible?: boolean; // raw model verdict before the geometric gate
+  landmark?: { name: string; crop: string }; // the photo landmark this check must happen at
+  zoom?: { frames: string[]; verdict: "yes" | "no" | "cannot_tell"; reason: string }; // second look at the hands
+  unverifiable?: boolean; // too fine to judge at this resolution: needs a human
   technique?: {
     measurable: boolean;
     pass: boolean;
@@ -47,7 +50,7 @@ export interface StepState {
   instruction: string;
   seconds: number;
   caption: Caption;
-  sceneChecks: { text: string; when: "throughout" | "end" }[];
+  sceneChecks: SceneCheck[];
   history: { attempt: number; reason: string; caption: Caption }[];
   status: "pending" | "running" | "verified" | "flagged" | "failed";
   attempts: number;
@@ -56,6 +59,17 @@ export interface StepState {
   startFrame?: string;
 }
 
+export interface SceneCheck {
+  text: string;
+  when: "throughout" | "end";
+  landmark?: string | null; // id of a landmark in the original photo
+}
+export interface Landmark {
+  id: string;
+  name: string;
+  box: number[]; // normalized [x0,y0,x1,y1] in the original photo
+  crop: string; // run-relative path
+}
 export interface RunState {
   id: string;
   createdAt: number;
@@ -67,6 +81,7 @@ export interface RunState {
   seeds: number;
   steps: StepState[];
   compile?: { attempts: number; errorsFixed: string[] };
+  landmarks?: Landmark[];
   logs: { t: number; msg: string }[];
   final?: string;
   captioned?: string; // final video with burned-in step captions

@@ -249,6 +249,20 @@ function RunView({ id }: { id: string }) {
         </div>
         <div className="flex flex-col gap-4">
           {run.report && <Report run={run} />}
+          {!!run.landmarks?.length && (
+            <div className="rounded-xl bg-white/[0.03] p-3">
+              <p className="mb-2 text-xs uppercase tracking-wide text-white/40">Landmarks in your photo</p>
+              <div className="flex flex-wrap gap-2">
+                {run.landmarks.map((l) => (
+                  <div key={l.id} className="w-28 text-[11px] text-white/55">
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img src={fileUrl(id, l.crop)} alt="" className="mb-1 h-16 w-28 rounded object-cover ring-1 ring-sky-400/50" />
+                    <span className="font-mono text-sky-300">{l.id}</span> {l.name}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
           {run.final && <StepList run={run} />}
           {run.error && <p className="rounded-lg bg-red-500/10 p-3 text-sm text-red-300">{run.error}</p>}
           <Log run={run} />
@@ -454,14 +468,35 @@ function CandidateCard({ runId, c, chosen }: { runId: string; c: Candidate; chos
       {c.checks?.map((k) => (
         <div key={k.index} className="mb-2">
           <div className="flex items-start gap-2 text-xs">
-            <span className={k.visible && k.confidence >= 0.6 ? "text-emerald-400" : "text-red-400"}>
-              {k.visible && k.confidence >= 0.6 ? "✓" : "✗"}
+            <span className={k.visible && k.confidence >= 0.6 ? "text-emerald-400" : k.unverifiable ? "text-amber-300" : "text-red-400"}>
+              {k.visible && k.confidence >= 0.6 ? "✓" : k.unverifiable ? "?" : "✗"}
             </span>
             <span className="flex-1">
               <span className="text-white/80">{k.action}</span>{" "}
               <span className="font-mono text-white/30">@{k.range}s</span>
               <span className="block text-white/45">{k.reason}</span>
               {k.evidence && <span className="block text-white/30 italic">{k.evidence}</span>}
+              {k.landmark && (
+                <span className="mt-1 flex items-center gap-2 text-white/40">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img src={fileUrl(runId, k.landmark.crop)} alt="" className="h-10 rounded ring-1 ring-sky-400/60" />
+                  must happen at: {k.landmark.name}
+                </span>
+              )}
+              {k.zoom && (
+                <span className="mt-1 block">
+                  <span className="flex gap-1">
+                    {k.zoom.frames.map((f) => (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img key={f} src={fileUrl(runId, f)} alt="" className="h-16 rounded ring-1 ring-white/20" />
+                    ))}
+                  </span>
+                  <span className={k.zoom.verdict === "yes" ? "text-emerald-400/70" : k.zoom.verdict === "no" ? "text-red-400/70" : "text-amber-300/80"}>
+                    zoomed check: {k.zoom.verdict === "cannot_tell" ? "can't tell" : k.zoom.verdict}
+                  </span>{" "}
+                  <span className="text-white/30 italic">{k.zoom.reason}</span>
+                </span>
+              )}
               {k.technique && <Technique t={k.technique} />}
             </span>
           </div>

@@ -28,3 +28,20 @@ export async function stitch(videos: string[], listFile: string, out: string) {
   await writeFile(listFile, videos.map((v) => `file '${v.replace(/'/g, "'\\''")}'`).join("\n"));
   await ffmpeg(["-f", "concat", "-safe", "0", "-i", listFile, "-c:v", "libx264", "-pix_fmt", "yuv420p", "-r", "24", out]);
 }
+
+/** Crop a normalized [x0,y0,x1,y1] region (padded, at least minFrac of the frame) and upscale it. */
+export function cropRegion(
+  input: string,
+  box: number[],
+  out: string,
+  opts: { pad?: number; minFrac?: number; width?: number } = {},
+) {
+  const { pad = 0.15, minFrac = 0.2, width = 768 } = opts;
+  const [x0, y0, x1, y1] = box;
+  const w = Math.min(1, Math.max((x1 - x0) * (1 + 2 * pad), minFrac));
+  const h = Math.min(1, Math.max((y1 - y0) * (1 + 2 * pad), minFrac));
+  const x = Math.min(Math.max((x0 + x1) / 2 - w / 2, 0), 1 - w);
+  const y = Math.min(Math.max((y0 + y1) / 2 - h / 2, 0), 1 - h);
+  const f = (n: number) => n.toFixed(4);
+  return ffmpeg(["-i", input, "-vf", `crop=iw*${f(w)}:ih*${f(h)}:iw*${f(x)}:ih*${f(y)},scale=${width}:-2`, "-frames:v", "1", "-q:v", "3", out]);
+}

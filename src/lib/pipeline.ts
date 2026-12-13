@@ -3,10 +3,10 @@ import { join, relative } from "node:path";
 import { type Caption, serializeCaption, validateCaption } from "./caption";
 import { compileProcedure, regroundInit, repairStep, stepCaption, widenOpening } from "./compile";
 import { captionRun } from "./captions";
-import { stitch } from "./ffmpeg";
+import { cropRegion, stitch } from "./ffmpeg";
 import { render } from "./reactor";
 import { type Candidate, log, type RunState, runDir, save, type StepState } from "./store";
-import { verifyClip } from "./verify";
+import { toBox, verifyClip } from "./verify";
 
 const MAX_ATTEMPTS = 2; // original script + one repaired script
 
@@ -20,6 +20,21 @@ export async function runPipeline(run: RunState) {
     const { plan, attempts, errorsFixed } = await compileProcedure(run.procedure, photo, (m) => log(run, m));
     run.title = plan.title;
     run.compile = { attempts, errorsFixed };
+    // Landmarks: crop each referenced object out of the ORIGINAL photo, so checks can insist on the real one.
+    run.landmarks = [];
+    await mkdir(join(root, "landmarks"), { recursive: true });
+    for (const l of plan.landmarks ?? []) {
+      const box = toBox(l.box_2d);
+      if (!box) continue;
+      const crop = join(root, "landmarks", `${l.id.replace(/[^\w-]/g, "")}.jpg`);
+      try {
+        await cropRegion(photo, box, crop, { pad: 0.25, minFrac: 0.15, width: 512 });
+        run.landmarks.push({ id: l.id, name: l.name, box, crop: rel(crop) });
+      } catch (err) {
+        log(run, `landmark ${l.id} crop failed: ${err instanceof Error ? err.message : err}`);
+      }
+    }
+    if (run.landmarks.length) log(run, `landmarks in the photo: ${run.landmarks.map((l) => `${l.id} ${l.name}`).join("; ")}`);
     run.steps = plan.steps.map((s, i) => ({
       index: i,
       title: s.title,
@@ -166,6 +181,7 @@ async function renderAndVerify(
       outDir,
       runRoot: root,
       sceneChecks: step.sceneChecks,
+      landmarks: (run.landmarks ?? []).map((l) => ({ ...l, crop: join(root, l.crop) })),
     });
     Object.assign(c, v, { status: "done" });
   } catch (err) {

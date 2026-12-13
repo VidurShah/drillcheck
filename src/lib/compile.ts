@@ -21,6 +21,10 @@ const zPlan = z.object({
   perspective_view: z.string(),
   init_frame_visual_description: z.string(),
   subjects: z.array(zSubject).min(1),
+  landmarks: z
+    .array(z.object({ id: z.string(), name: z.string(), box_2d: z.array(z.number()).length(4).nullable() }))
+    .optional()
+    .default([]),
   steps: z
     .array(
       z.object({
@@ -29,7 +33,7 @@ const zPlan = z.object({
         seconds: z.number().int().min(5).max(10),
         events: z.array(zEvent).min(1),
         scene_checks: z
-          .array(z.object({ text: z.string(), when: z.enum(["throughout", "end"]) }))
+          .array(z.object({ text: z.string(), when: z.enum(["throughout", "end"]), landmark: z.string().nullable().optional() }))
           .optional()
           .default([]),
       }),
@@ -72,6 +76,16 @@ SCENE CHECKS: the hazard or objects the procedure depends on (a fire, a spill, a
   Use "throughout" for things that must stay visible (e.g. "flames are visible in the metal pan") and "end" for results
   (e.g. "the fire is out, no flames remain"). Only state what a camera can see.
 
+LANDMARKS: this video is specific to THIS location. List in "landmarks" every object or place IN THE PHOTO that the
+procedure refers to (safety shower, eyewash, exit door, emergency stop, the machine): {"id": "L1", "name": a short
+description that pins it down in this photo (e.g. "orange safety shower on the wall left of the fume hood"),
+"box_2d": its bounding box in the photo as [ymin, xmin, ymax, xmax] on a 0-1000 scale}.
+- Event descriptions refer to landmarks by where they are in this room, so the model uses the real one.
+- When an action happens AT a landmark (reach it, stand under it, press it), add a scene check with "landmark": its id,
+  e.g. {"text": "the worker stands under the safety shower", "when": "end", "landmark": "L1"}.
+- Never add landmarks the photo does not show. If the procedure needs equipment the photo lacks, say so in its name
+  ("not in photo") with box_2d null; it will not be checked against the photo.
+
 MEASURED TECHNIQUE: each contained action may carry "technique": a list of primitive names. These are checked by
 pose estimation (joint angles) over the action's time range, so they catch an action done the WRONG way.
 Attach a primitive ONLY when the PROCEDURE TEXT ITSELF instructs that body mechanic (e.g. it says "bend your knees",
@@ -110,7 +124,7 @@ export async function compileProcedure(procedure: string, photoPath: string, onL
           `The image is the REAL location where the procedure will be shown (this is the first frame of the video).\n` +
           FORMAT_RULES +
           DESIGN_RULES +
-          `\nReturn JSON: {"title","video_style","lighting","perspective_view","init_frame_visual_description","subjects":[{"subject_id","display_name","subject_attribute"}],"steps":[{"title","instruction","seconds","events":[...],"scene_checks":[{"text","when"}]}]}\n` +
+          `\nReturn JSON: {"title","video_style","lighting","perspective_view","init_frame_visual_description","subjects":[{"subject_id","display_name","subject_attribute"}],"landmarks":[{"id","name","box_2d"}],"steps":[{"title","instruction","seconds","events":[...],"scene_checks":[{"text","when","landmark"}]}]}\n` +
           `video_style must state that each clip is one continuous shot, realistic.\n\nPROCEDURE:\n${procedure}`,
       },
       photo,
@@ -136,7 +150,7 @@ export async function compileProcedure(procedure: string, photoPath: string, onL
         {
           text:
             FORMAT_RULES +
-            `\nThis plan violates the rules. Fix ONLY what is needed and return the full corrected plan JSON (same shape, keep "technique" fields).\n` +
+            `\nThis plan violates the rules. Fix ONLY what is needed and return the full corrected plan JSON (same shape, keep "technique", "landmarks" and "scene_checks").\n` +
             `VIOLATIONS:\n${problems.join("\n")}\n\nPLAN:\n${JSON.stringify(plan)}`,
         },
       ],

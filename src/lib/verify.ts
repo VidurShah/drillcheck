@@ -1,9 +1,9 @@
 import { join, relative } from "node:path";
 import { z } from "zod";
 import { type Caption, fmt, humanize, parseRange } from "./caption";
-import { extractFrame } from "./ffmpeg";
+import { cropRegion, extractFrame } from "./ffmpeg";
 import { geminiJson, imagePart, type Part } from "./gemini";
-import type { CheckResult } from "./store";
+import type { CheckResult, Landmark, SceneCheck } from "./store";
 import { evaluate, extractPose, type Metric, PRIMITIVES, series } from "./technique";
 import { writeFile } from "node:fs/promises";
 
@@ -29,6 +29,7 @@ interface CheckSpec {
   times: number[];
   window: [number, number];
   technique: string[];
+  landmark?: { name: string; crop: string };
 }
 
 /** Every contained action in the script becomes a check, sampled at its own timestamps. */
@@ -65,6 +66,8 @@ const zVerdict = z.object({
       visible: z.boolean(),
       confidence: z.number(),
       reason: z.string(),
+      fine_detail: z.boolean().optional().default(false),
+      focus_box_2d: z.array(z.number()).length(4).nullable().optional(),
     }),
   ),
   continuity: z.object({ ok: z.boolean(), reason: z.string() }),
@@ -84,14 +87,17 @@ export async function verifyClip(opts: {
   caption: Caption;
   seconds: number;
   reference: string; // the start frame this clip was rendered from
-  sceneChecks?: { text: string; when: "throughout" | "end" }[];
+  sceneChecks?: SceneCheck[];
+  landmarks?: Landmark[]; // crop paths absolute
   outDir: string;
   runRoot: string;
 }) {
   const real = checksFor(opts.caption, opts.seconds);
   const T = opts.seconds;
-  for (const sc of opts.sceneChecks ?? [])
+  for (const sc of opts.sceneChecks ?? []) {
+    const lm = sc.landmark ? opts.landmarks?.find((l) => l.id === sc.landmark) : undefined;
     real.push({
+      landmark: lm ? { name: lm.name, crop: lm.crop } : undefined,
       scene: true,
       action: `SCENE: ${sc.text}`,
       range: sc.when === "end" ? `${fmt(T - 1)} to ${T}` : `0 to ${T}`,
@@ -99,6 +105,7 @@ export async function verifyClip(opts: {
       window: sc.when === "end" ? [T - 1, T] : [0, T],
       technique: [],
     });
+  }
   const canarySlot = Math.floor(Math.random() * (real.length + 1));
   const canaryAt = real[Math.min(canarySlot, real.length - 1)]?.times ?? [0.5, opts.seconds / 2, opts.seconds - 0.5];
   const specs: (CheckSpec & { canary?: boolean })[] = [...real];
@@ -117,14 +124,19 @@ export async function verifyClip(opts: {
         `so only mark an action visible if the frames clearly show it being performed as described. ` +
         `Plausible-but-not-shown = NOT visible. If an action involves an object (a pin, nozzle, hose, handle, box, fire), that ` +
         `object must be visible and in the described position or state; a person merely holding the tool does not count. ` +
-        `Checks starting with "SCENE:" are facts about the scene, not a person: judge them directly (box_2d may be null).\n\nREFERENCE: the scene the clip started from.`,
+        `Checks starting with "SCENE:" are facts about the scene, not a person: judge them directly (box_2d may be null). ` +
+        `Some checks come with a LANDMARK crop from the original photo: the check passes only if it happens at THAT object, in its ` +
+        `place in the room; a similar-looking object elsewhere, or one that newly appeared, does NOT count.\n\nREFERENCE: the scene the clip started from.`,
     },
     await imagePart(opts.reference),
   ];
 
   const framePaths: string[][] = [];
   for (const [i, s] of specs.entries()) {
-    parts.push({ text: `\nCHECK ${i}: "${s.action}" (scripted at ${s.range}s). Frames:` });
+    parts.push({ text: `\nCHECK ${i}: "${s.action}" (scripted at ${s.range}s).` });
+    if (s.landmark)
+      parts.push({ text: `LANDMARK for check ${i}: "${s.landmark.name}", cropped from the original photo:` }, await imagePart(s.landmark.crop));
+    parts.push({ text: `Frames:` });
     const paths: string[] = [];
     for (const [j, t] of s.times.entries()) {
       const p = join(opts.outDir, `check${i}_${j}.jpg`);
@@ -141,9 +153,12 @@ export async function verifyClip(opts: {
       `Then "change_across_frames": what concretely changes between that check's frames (pose, position, object state). ` +
       `Only then decide visible (bool), confidence (0-1) and a short reason. If you cannot locate the person or name a concrete change ` +
       `that matches the action, visible MUST be false. Some checks describe things that are not in this clip; say so.\n` +
+      `"fine_detail": true if confirming the check depends on a small object or hand detail (a pin, latch, button, valve, clip, handle) ` +
+      `rather than whole-body movement or position. If so, "focus_box_2d": a box around the hands and that object in the LAST frame ` +
+      `([ymin, xmin, ymax, xmax], 0-1000), else null.\n` +
       `continuity.ok: is this the same location as REFERENCE, with any people keeping the same appearance?\n` +
       `artifacts.severe: melting bodies, extra limbs, objects morphing, or anything that would teach the wrong thing.\n` +
-      `Return {"checks":[{"index","where","box_2d","change_across_frames","visible","confidence","reason"}],"continuity":{"ok","reason"},"artifacts":{"severe","reason"}}`,
+      `Return {"checks":[{"index","where","box_2d","change_across_frames","visible","confidence","reason","fine_detail","focus_box_2d"}],"continuity":{"ok","reason"},"artifacts":{"severe","reason"}}`,
   });
 
   const v = await geminiJson(parts, zVerdict, { temperature: 0 });
@@ -173,8 +188,52 @@ export async function verifyClip(opts: {
       actorHeight: box ? height : undefined,
       frames: framePaths[i].map((p) => relative(opts.runRoot, p)),
       evidence: r ? `${r.where} — ${r.change_across_frames}` : undefined,
+      landmark: s.landmark ? { name: s.landmark.name, crop: relative(opts.runRoot, s.landmark.crop) } : undefined,
     }];
   });
+
+  // ---- zoomed second look: a fine hand/object detail is judged on enlarged crops, not room-scale frames ----
+  await Promise.all(
+    specs.map(async (s, i) => {
+      if (s.canary) return;
+      const r = v.checks.find((c) => c.index === i);
+      const focus = toBox(r?.focus_box_2d ?? null);
+      const check = checks[i < canarySlot ? i : i - 1];
+      if (!check?.visible || !r?.fine_detail || !focus) return;
+      const zoomPaths = framePaths[i].map((p) => p.replace(/\.jpg$/, "_zoom.jpg"));
+      try {
+        await Promise.all(framePaths[i].map((p, j) => cropRegion(p, focus, zoomPaths[j], { pad: 0.3, minFrac: 0.25 })));
+        const z2 = await geminiJson(
+          [
+            {
+              text:
+                `Zoomed crops (in time order) around the hands of a person in an AI-generated safety training video. ` +
+                `The action claimed: "${s.action}". First describe what the object in question looks like in each crop and ` +
+                `what changes. Then verdict: "yes" only if the crops clearly show the action happening as described ` +
+                `(e.g. the pin is in the handle in one crop and out of it in a later one), "no" if they show it NOT happening, ` +
+                `"cannot_tell" if the detail is too small, blurry or hidden to judge. Return {"object_state":"...","verdict":"yes"|"no"|"cannot_tell","reason":"..."}`,
+            },
+            ...(await Promise.all(zoomPaths.map((p) => imagePart(p)))),
+          ],
+          z.object({ object_state: z.string(), verdict: z.enum(["yes", "no", "cannot_tell"]), reason: z.string() }),
+          { temperature: 0 },
+        );
+        check.zoom = { frames: zoomPaths.map((p) => relative(opts.runRoot, p)), verdict: z2.verdict, reason: `${z2.object_state} — ${z2.reason}` };
+        if (z2.verdict === "no") {
+          check.visible = false;
+          check.reason = `zoomed check: not shown. ${z2.reason}`;
+        } else if (z2.verdict === "cannot_tell") {
+          check.visible = false;
+          check.unverifiable = true;
+          check.reason = `too fine to verify at this resolution; needs human review. ${z2.reason}`;
+        }
+      } catch (err) {
+        check.visible = false;
+        check.unverifiable = true;
+        check.reason = `zoomed check failed: ${String(err).slice(0, 160)}`;
+      }
+    }),
+  );
 
   // ---- measured technique: pose estimation over each check's own time window ----
   const needsPose = checks.some((_, i) => real[i].technique.length);
