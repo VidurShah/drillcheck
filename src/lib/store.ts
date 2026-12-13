@@ -1,0 +1,115 @@
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import type { Caption } from "./caption";
+
+export interface CheckResult {
+  index: number;
+  action: string; // human-readable
+  range: string;
+  visible: boolean;
+  confidence: number;
+  reason: string;
+  frames: string[]; // run-relative paths
+  evidence?: string; // where the actor is + what changes across frames
+  box?: number[]; // normalized [x0,y0,x1,y1] of the actor in the last sampled frame
+  actorHeight?: number;
+  modelSaidVisible?: boolean; // raw model verdict before the geometric gate
+  technique?: {
+    measurable: boolean;
+    pass: boolean;
+    samples: number;
+    window: [number, number];
+    rules: { primitive: string; label: string; metric: string; measured: number | null; op: "<" | ">"; value: number; pass: boolean }[];
+    series: Record<string, [number, number][]>;
+  };
+}
+
+export interface Candidate {
+  id: string;
+  seed: number;
+  attempt: number;
+  status: "queued" | "rendering" | "verifying" | "done" | "failed";
+  video?: string;
+  lastFrame?: string;
+  checks?: CheckResult[];
+  continuity?: { ok: boolean; reason: string };
+  artifacts?: { severe: boolean; reason: string };
+  canary?: { action: string; tripped: boolean; reason: string };
+  score?: number;
+  passed?: boolean;
+  error?: string;
+  renderMs?: number;
+}
+
+export interface StepState {
+  index: number;
+  title: string;
+  instruction: string;
+  seconds: number;
+  caption: Caption;
+  history: { attempt: number; reason: string; caption: Caption }[];
+  status: "pending" | "running" | "verified" | "flagged" | "failed";
+  attempts: number;
+  candidates: Candidate[];
+  chosen?: string;
+  startFrame?: string;
+}
+
+export interface RunState {
+  id: string;
+  createdAt: number;
+  mode: "live" | "mock";
+  status: "compiling" | "rendering" | "stitching" | "done" | "error";
+  title?: string;
+  procedure: string;
+  photo: string;
+  seeds: number;
+  steps: StepState[];
+  compile?: { attempts: number; errorsFixed: string[] };
+  logs: { t: number; msg: string }[];
+  final?: string;
+  report?: {
+    stepsVerified: number;
+    stepsTotal: number;
+    checksPassed: number;
+    checksTotal: number;
+    renders: number;
+    repairs: number;
+    seconds: number;
+  };
+  error?: string;
+}
+
+export const RUNS_DIR = join(process.cwd(), "runs");
+
+const g = globalThis as unknown as { __runs?: Map<string, RunState> };
+export const runs: Map<string, RunState> = (g.__runs ??= new Map());
+
+export const runDir = (id: string) => join(RUNS_DIR, id);
+
+export function save(run: RunState) {
+  mkdirSync(runDir(run.id), { recursive: true });
+  writeFileSync(join(runDir(run.id), "state.json"), JSON.stringify(run, null, 2));
+}
+
+export function log(run: RunState, msg: string) {
+  run.logs.push({ t: Date.now(), msg });
+  console.log(`[run ${run.id}] ${msg}`);
+  save(run);
+}
+
+/** Load a run from memory or disk. A run on disk that never finished was cut off by a server restart. */
+export function loadRun(id: string): RunState | null {
+  const live = runs.get(id);
+  if (live) return live;
+  try {
+    const r: RunState = JSON.parse(readFileSync(join(runDir(id), "state.json"), "utf8"));
+    if (r.status !== "done" && r.status !== "error") {
+      r.status = "error";
+      r.error = "interrupted: the server restarted while this run was in progress";
+    }
+    return r;
+  } catch {
+    return null;
+  }
+}

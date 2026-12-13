@@ -1,69 +1,475 @@
-import Image from "next/image";
+"use client";
+
+import { useEffect, useState } from "react";
+import type { Candidate, CheckResult, RunState, StepState } from "@/lib/store";
+
+const SAMPLE = `How to use a portable fire extinguisher (PASS):
+1. Grab the extinguisher from its wall mount and carry it toward the fire, stopping about 2-3 meters away.
+2. PULL the safety pin out of the handle.
+3. AIM the nozzle low, at the base of the fire, not at the flames.
+4. SQUEEZE the handle slowly and evenly.
+5. SWEEP the nozzle side to side across the base of the fire until it is out.`;
+
+interface RunSummary {
+  id: string;
+  title: string;
+  createdAt: number;
+  mode: "live" | "mock";
+  status: RunState["status"];
+  steps: number;
+  verified: number;
+  photo: string;
+}
 
 export default function Home() {
+  const [runId, setRunIdState] = useState<string | null>(null);
+  // ?run=<id> makes a run linkable and survives reloads.
+  useEffect(() => {
+    const sync = () => setRunIdState(new URLSearchParams(location.search).get("run"));
+    sync();
+    addEventListener("popstate", sync);
+    return () => removeEventListener("popstate", sync);
+  }, []);
+  const setRunId = (id: string | null) => {
+    history.pushState(null, "", id ? `?run=${id}` : location.pathname);
+    setRunIdState(id);
+  };
   return (
-    <div className="flex flex-col flex-1 items-center justify-center bg-zinc-50 font-sans dark:bg-black">
-      <main className="flex flex-1 w-full max-w-3xl flex-col items-center justify-between py-32 px-16 bg-white dark:bg-black sm:items-start">
-        <Image
-          className="dark:invert h-5 w-[100px]"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={100}
-          height={20}
-          priority
-        />
-        <div className="flex flex-col items-center gap-6 text-center sm:items-start sm:text-left">
-          <h1 className="max-w-xs text-3xl font-semibold leading-10 tracking-tight text-black dark:text-zinc-50">
-            To get started, edit the{" "}
-            <code className="rounded bg-black/[.06] px-1.5 py-0.5 font-mono text-[0.9em] dark:bg-white/[.08]">
-              page.tsx
-            </code>{" "}
-            file.
+    <main className="mx-auto w-full max-w-7xl px-6 py-8">
+      <header className="mb-8 flex items-baseline justify-between border-b border-white/10 pb-4">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight">
+            Drill<span className="text-emerald-400">Check</span>
           </h1>
-          <p className="max-w-md text-lg leading-8 text-zinc-600 dark:text-zinc-400">
-            Looking for a starting point or more instructions? Head over to{" "}
-            <a
-              href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Templates
-            </a>{" "}
-            or the{" "}
-            <a
-              href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Learning
-            </a>{" "}
-            center.
+          <p className="text-sm text-white/50">
+            Written procedure + a photo of your real space → training video, verified step by step against its own script.
           </p>
         </div>
-        <div className="flex flex-col gap-4 text-base font-medium sm:flex-row">
-          <a
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-foreground px-5 text-background transition-colors hover:bg-[#383838] dark:hover:bg-[#ccc] md:w-[158px]"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
+        {runId && (
+          <button onClick={() => setRunId(null)} className="text-sm text-white/60 hover:text-white">
+            ← new run
+          </button>
+        )}
+      </header>
+      {runId ? (
+        <RunView id={runId} />
+      ) : (
+        <>
+          <NewRun onStart={setRunId} />
+          <History onOpen={setRunId} />
+        </>
+      )}
+    </main>
+  );
+}
+
+function NewRun({ onStart }: { onStart: (id: string) => void }) {
+  const [file, setFile] = useState<File | null>(null);
+  const [preview, setPreview] = useState<string | null>(null);
+  const [procedure, setProcedure] = useState(SAMPLE);
+  const [seeds, setSeeds] = useState(3);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+
+  async function submit() {
+    if (!file) return setErr("Add a photo of the space first.");
+    setBusy(true);
+    setErr(null);
+    const fd = new FormData();
+    fd.set("photo", file);
+    fd.set("procedure", procedure);
+    fd.set("seeds", String(seeds));
+    const res = await fetch("/api/runs", { method: "POST", body: fd });
+    const j = await res.json();
+    setBusy(false);
+    if (!res.ok) return setErr(j.error ?? "failed to start");
+    onStart(j.id);
+  }
+
+  return (
+    <div className="grid gap-6 md:grid-cols-2">
+      <label className="flex aspect-video cursor-pointer items-center justify-center overflow-hidden rounded-xl border border-dashed border-white/20 bg-white/[0.03] hover:border-emerald-400/60">
+        {preview ? (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img src={preview} alt="" className="h-full w-full object-cover" />
+        ) : (
+          <span className="text-sm text-white/50">Photo of the real space (warehouse aisle, kitchen, ward…)</span>
+        )}
+        <input
+          type="file"
+          accept="image/*"
+          className="hidden"
+          onChange={(e) => {
+            const f = e.target.files?.[0] ?? null;
+            setFile(f);
+            setPreview(f ? URL.createObjectURL(f) : null);
+          }}
+        />
+      </label>
+      <div className="flex flex-col gap-3">
+        <textarea
+          value={procedure}
+          onChange={(e) => setProcedure(e.target.value)}
+          className="min-h-56 flex-1 rounded-xl border border-white/10 bg-white/[0.03] p-4 font-mono text-sm outline-none focus:border-emerald-400/60"
+        />
+        <div className="flex items-center gap-4">
+          <label className="text-sm text-white/60">
+            Takes per step{" "}
+            <select
+              value={seeds}
+              onChange={(e) => setSeeds(Number(e.target.value))}
+              className="ml-1 rounded bg-white/10 px-2 py-1"
+            >
+              {[1, 2, 3, 4].map((n) => (
+                <option key={n}>{n}</option>
+              ))}
+            </select>
+          </label>
+          <button
+            onClick={submit}
+            disabled={busy}
+            className="ml-auto rounded-lg bg-emerald-500 px-5 py-2 font-medium text-black hover:bg-emerald-400 disabled:opacity-50"
           >
-            <Image
-              className="dark:invert h-[14px] w-4"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={16}
-              height={14}
-            />
-            Deploy Now
-          </a>
-          <a
-            className="flex h-12 w-full items-center justify-center rounded-full border border-solid border-black/[.08] px-5 transition-colors hover:border-transparent hover:bg-black/[.04] dark:border-white/[.145] dark:hover:bg-[#1a1a1a] md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Documentation
-          </a>
+            {busy ? "Starting…" : "Compile & render"}
+          </button>
         </div>
-      </main>
+        {err && <p className="text-sm text-red-400">{err}</p>}
+      </div>
     </div>
+  );
+}
+
+function History({ onOpen }: { onOpen: (id: string) => void }) {
+  const [list, setList] = useState<RunSummary[] | null>(null);
+  useEffect(() => {
+    fetch("/api/runs", { cache: "no-store" })
+      .then((r) => r.json())
+      .then(setList)
+      .catch(() => setList([]));
+  }, []);
+  if (!list?.length) return null;
+  return (
+    <section className="mt-12">
+      <h2 className="mb-3 text-sm font-medium uppercase tracking-wide text-white/40">Past runs</h2>
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        {list.map((r) => (
+          <button
+            key={r.id}
+            onClick={() => onOpen(r.id)}
+            className="overflow-hidden rounded-xl border border-white/10 bg-white/[0.02] text-left hover:border-emerald-400/60"
+          >
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src={fileUrl(r.id, r.photo)} alt="" className="aspect-video w-full object-cover opacity-80" />
+            <div className="p-3">
+              <div className="truncate text-sm font-medium">{r.title}</div>
+              <div className="mt-1 flex items-center gap-2 text-xs text-white/45">
+                <span className={r.mode === "live" ? "text-emerald-300" : "text-amber-300"}>{r.mode}</span>
+                <span>·</span>
+                <span>
+                  {r.status === "done" ? `${r.verified}/${r.steps} verified` : r.status}
+                </span>
+                <span className="ml-auto">{new Date(r.createdAt).toLocaleString([], { dateStyle: "short", timeStyle: "short" })}</span>
+              </div>
+            </div>
+          </button>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+const fileUrl = (id: string, p?: string) => (p ? `/api/runs/${id}/file/${p}` : undefined);
+
+function RunView({ id }: { id: string }) {
+  const [run, setRun] = useState<RunState | null>(null);
+  useEffect(() => {
+    let stop = false;
+    const tick = async () => {
+      const r = await fetch(`/api/runs/${id}`, { cache: "no-store" });
+      if (r.ok && !stop) setRun(await r.json());
+    };
+    void tick();
+    const t = setInterval(tick, 1500);
+    return () => {
+      stop = true;
+      clearInterval(t);
+    };
+  }, [id]);
+
+  if (!run) return <p className="text-white/50">Loading…</p>;
+  const live = run.status !== "done" && run.status !== "error";
+
+  return (
+    <div className="flex flex-col gap-8">
+      <section className="grid gap-6 md:grid-cols-[1.4fr_1fr]">
+        <div>
+          <div className="mb-2 flex items-center gap-3">
+            <h2 className="text-xl font-semibold">{run.title ?? "Compiling…"}</h2>
+            <span
+              className={`rounded px-2 py-0.5 text-xs font-medium ${run.mode === "mock" ? "bg-amber-400/20 text-amber-300" : "bg-emerald-400/20 text-emerald-300"}`}
+            >
+              {run.mode === "mock" ? "MOCK RENDERER" : "FastPAN2 LIVE"}
+            </span>
+            <span className="text-xs text-white/40">{run.status}{live && "…"}</span>
+          </div>
+          {run.final ? (
+            <video src={fileUrl(id, run.final)} controls className="w-full rounded-xl bg-black" />
+          ) : (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img src={fileUrl(id, run.photo)} alt="" className="w-full rounded-xl opacity-60" />
+          )}
+        </div>
+        <div className="flex flex-col gap-4">
+          {run.report && <Report run={run} />}
+          {run.error && <p className="rounded-lg bg-red-500/10 p-3 text-sm text-red-300">{run.error}</p>}
+          <Log run={run} />
+        </div>
+      </section>
+
+      {run.steps.map((s) => (
+        <StepCard key={s.index} runId={id} step={s} />
+      ))}
+    </div>
+  );
+}
+
+function Report({ run }: { run: RunState }) {
+  const r = run.report!;
+  const stat = (label: string, value: string, good?: boolean) => (
+    <div className="rounded-lg bg-white/[0.04] p-3">
+      <div className={`text-2xl font-semibold ${good === false ? "text-amber-300" : "text-emerald-300"}`}>{value}</div>
+      <div className="text-xs text-white/50">{label}</div>
+    </div>
+  );
+  return (
+    <div className="grid grid-cols-2 gap-2">
+      {stat("steps verified", `${r.stepsVerified}/${r.stepsTotal}`, r.stepsVerified === r.stepsTotal)}
+      {stat("action checks passed", `${r.checksPassed}/${r.checksTotal}`, r.checksPassed === r.checksTotal)}
+      {stat("clips rendered", String(r.renders))}
+      {stat("scripts self-repaired", String(r.repairs + (run.compile?.errorsFixed.length ? 1 : 0)))}
+    </div>
+  );
+}
+
+function Log({ run }: { run: RunState }) {
+  return (
+    <div className="max-h-72 overflow-auto rounded-lg bg-black/40 p-3 font-mono text-xs leading-relaxed text-white/60">
+      {run.logs.map((l, i) => (
+        <div key={i}>
+          <span className="text-white/30">{new Date(l.t).toLocaleTimeString()} </span>
+          {l.msg}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+const STATUS_STYLE: Record<StepState["status"], string> = {
+  pending: "bg-white/10 text-white/50",
+  running: "bg-sky-400/20 text-sky-300",
+  verified: "bg-emerald-400/20 text-emerald-300",
+  flagged: "bg-amber-400/20 text-amber-300",
+  failed: "bg-red-400/20 text-red-300",
+};
+
+function StepCard({ runId, step }: { runId: string; step: StepState }) {
+  const [showScript, setShowScript] = useState(false);
+  return (
+    <section className="rounded-2xl border border-white/10 bg-white/[0.02] p-5">
+      <div className="mb-3 flex flex-wrap items-center gap-3">
+        <span className="font-mono text-sm text-white/40">STEP {step.index + 1}</span>
+        <h3 className="font-semibold">{step.title}</h3>
+        <span className={`rounded px-2 py-0.5 text-xs font-medium uppercase ${STATUS_STYLE[step.status]}`}>
+          {step.status}
+        </span>
+        <span className="text-xs text-white/40">
+          {step.seconds}s · attempt {step.attempts || 0}
+          {step.history.length > 0 && " · script repaired"}
+        </span>
+        <button onClick={() => setShowScript((v) => !v)} className="ml-auto text-xs text-white/50 hover:text-white">
+          {showScript ? "hide" : "show"} script
+        </button>
+      </div>
+      <p className="mb-4 text-sm text-white/60">{step.instruction}</p>
+      {showScript && (
+        <pre className="mb-4 max-h-80 overflow-auto rounded-lg bg-black/50 p-3 text-xs text-white/70">
+          {JSON.stringify(step.caption, null, 2)}
+        </pre>
+      )}
+      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+        {step.candidates.map((c) => (
+          <CandidateCard key={c.id} runId={runId} c={c} chosen={step.chosen === c.id} />
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function CandidateCard({ runId, c, chosen }: { runId: string; c: Candidate; chosen: boolean }) {
+  return (
+    <div
+      className={`rounded-xl border p-3 ${chosen ? "border-emerald-400/70 bg-emerald-400/[0.04]" : "border-white/10"} ${c.status === "done" && !chosen ? "opacity-70" : ""}`}
+    >
+      <div className="mb-2 flex items-center gap-2 text-xs">
+        <span className="font-mono text-white/50">
+          seed {c.seed} · try {c.attempt}
+        </span>
+        {chosen && <span className="rounded bg-emerald-400 px-1.5 text-black">CHOSEN</span>}
+        <span className="ml-auto text-white/50">
+          {c.status === "done" ? `score ${c.score?.toFixed(2)}` : c.status}
+          {c.renderMs ? ` · ${(c.renderMs / 1000).toFixed(0)}s` : ""}
+        </span>
+      </div>
+      {c.video ? (
+        <video src={fileUrl(runId, c.video)} controls muted loop className="mb-2 w-full rounded-lg bg-black" />
+      ) : (
+        <div className="mb-2 flex aspect-video items-center justify-center rounded-lg bg-white/[0.04] text-xs text-white/40">
+          {c.status === "failed" ? c.error : `${c.status}…`}
+        </div>
+      )}
+      {c.checks?.map((k) => (
+        <div key={k.index} className="mb-2">
+          <div className="flex items-start gap-2 text-xs">
+            <span className={k.visible && k.confidence >= 0.6 ? "text-emerald-400" : "text-red-400"}>
+              {k.visible && k.confidence >= 0.6 ? "✓" : "✗"}
+            </span>
+            <span className="flex-1">
+              <span className="text-white/80">{k.action}</span>{" "}
+              <span className="font-mono text-white/30">@{k.range}s</span>
+              <span className="block text-white/45">{k.reason}</span>
+              {k.evidence && <span className="block text-white/30 italic">{k.evidence}</span>}
+              {k.technique && <Technique t={k.technique} />}
+            </span>
+          </div>
+          <div className="mt-1 flex gap-1 pl-4">
+            {k.frames.map((f, j) => (
+              <div key={f} className="relative h-12 shrink-0">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img src={fileUrl(runId, f)} alt="" className="h-12 rounded" />
+                {k.box && j === k.frames.length - 1 && (
+                  <div
+                    className={`absolute border-2 ${k.visible ? "border-emerald-400" : "border-red-400"}`}
+                    style={{
+                      left: `${k.box[0] * 100}%`,
+                      top: `${k.box[1] * 100}%`,
+                      width: `${(k.box[2] - k.box[0]) * 100}%`,
+                      height: `${(k.box[3] - k.box[1]) * 100}%`,
+                    }}
+                  />
+                )}
+              </div>
+            ))}
+            {k.actorHeight !== undefined && (
+              <span className="self-end font-mono text-[10px] text-white/35">
+                actor {Math.round(k.actorHeight * 100)}% of frame
+              </span>
+            )}
+          </div>
+        </div>
+      ))}
+      {c.canary && (
+        <p className={`text-xs ${c.canary.tripped ? "text-red-400" : "text-white/35"}`}>
+          {c.canary.tripped ? "⚠ canary tripped — verifier hallucinated " : "canary held: "}
+          <span className="italic">“{c.canary.action}”</span>
+        </p>
+      )}
+      {c.continuity && !c.continuity.ok && <p className="text-xs text-amber-300">continuity: {c.continuity.reason}</p>}
+      {c.artifacts?.severe && <p className="text-xs text-amber-300">artifacts: {c.artifacts.reason}</p>}
+    </div>
+  );
+}
+
+const METRIC_NAME: Record<string, string> = {
+  knee_angle: "knee angle °",
+  hip_angle: "hip angle °",
+  trunk_lean: "back lean °",
+  hip_height: "hip height",
+  wrist_height: "hand height",
+  hands_out: "hands-to-body",
+  twist: "twist °",
+  box_height: "size in frame",
+};
+
+function Technique({ t }: { t: NonNullable<CheckResult["technique"]> }) {
+  const metrics = [...new Set(t.rules.map((r) => r.metric))];
+  return (
+    <span className="mt-1.5 block rounded-md border border-white/10 bg-black/30 p-2">
+      <span className="mb-1 flex items-center gap-2 text-[10px] uppercase tracking-wide text-white/40">
+        measured technique (pose)
+        <span className={t.pass ? "text-emerald-400" : "text-red-400"}>
+          {t.pass ? "pass" : t.measurable ? "fail" : "not measurable"}
+        </span>
+        <span className="ml-auto normal-case">{t.samples} frames</span>
+      </span>
+      {t.rules.map((r, i) => (
+        <span key={i} className="block font-mono text-[11px]">
+          <span className={r.pass ? "text-emerald-400" : "text-red-400"}>{r.pass ? "✓" : "✗"}</span>{" "}
+          <span className="text-white/70">{r.label}</span>{" "}
+          <span className="text-white/40">
+            → {r.measured ?? "n/a"}
+          </span>
+        </span>
+      ))}
+      <span className="mt-1 grid grid-cols-2 gap-1">
+        {metrics.map((m) => (
+          <Chart
+            key={m}
+            metric={m}
+            points={t.series[m] ?? []}
+            window={t.window}
+            thresholds={t.rules.filter((r) => r.metric === m).map((r) => ({ value: r.value, pass: r.pass }))}
+          />
+        ))}
+      </span>
+    </span>
+  );
+}
+
+function Chart({
+  metric,
+  points,
+  window,
+  thresholds,
+}: {
+  metric: string;
+  points: [number, number][];
+  window: [number, number];
+  thresholds: { value: number; pass: boolean }[];
+}) {
+  const W = 160;
+  const H = 54;
+  if (points.length < 2) return <span className="text-[10px] text-white/30">{METRIC_NAME[metric]}: no data</span>;
+  const tMax = Math.max(...points.map((p) => p[0]), window[1]);
+  const vals = [...points.map((p) => p[1]), ...thresholds.map((t) => t.value)];
+  const lo = Math.min(...vals);
+  const hi = Math.max(...vals);
+  const pad = (hi - lo) * 0.1 || 1;
+  const x = (t: number) => (t / tMax) * W;
+  const y = (v: number) => H - ((v - (lo - pad)) / (hi - lo + 2 * pad)) * H;
+  return (
+    <span className="block">
+      <svg viewBox={`0 0 ${W} ${H}`} className="h-14 w-full rounded bg-white/[0.03]">
+        <rect x={x(window[0])} width={x(window[1]) - x(window[0])} y={0} height={H} fill="rgba(52,211,153,0.08)" />
+        {thresholds.map((th, i) => (
+          <line
+            key={i}
+            x1={0}
+            x2={W}
+            y1={y(th.value)}
+            y2={y(th.value)}
+            stroke={th.pass ? "rgba(52,211,153,0.6)" : "rgba(248,113,113,0.7)"}
+            strokeDasharray="3 3"
+          />
+        ))}
+        <polyline
+          fill="none"
+          stroke="white"
+          strokeOpacity={0.85}
+          strokeWidth={1.5}
+          points={points.map(([t, v]) => `${x(t).toFixed(1)},${y(v).toFixed(1)}`).join(" ")}
+        />
+      </svg>
+      <span className="block text-[10px] text-white/40">{METRIC_NAME[metric] ?? metric}</span>
+    </span>
   );
 }
