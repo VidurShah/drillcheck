@@ -1,7 +1,8 @@
 import { readFile } from "node:fs/promises";
 import type { z } from "zod";
 
-const MODEL = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
+// read per call, so a changed GEMINI_MODEL in .env.local applies without restarting the server
+const model = () => process.env.GEMINI_MODEL || "gemini-3.1-flash-lite";
 const URL_BASE = "https://generativelanguage.googleapis.com/v1beta/models";
 
 export type Part = { text: string } | { inline_data: { mime_type: string; data: string } };
@@ -58,7 +59,7 @@ export async function geminiJson<T>(
   const contents: { role: string; parts: Part[] }[] = [{ role: "user", parts }];
   let lastError = "";
   for (let attempt = 0; attempt < 4; attempt++) {
-    const res = await fetch(`${URL_BASE}/${MODEL}:generateContent`, {
+    const res = await fetch(`${URL_BASE}/${model()}:generateContent`, {
       method: "POST",
       headers: { "content-type": "application/json", "x-goog-api-key": key },
       body: JSON.stringify({

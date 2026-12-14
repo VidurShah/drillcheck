@@ -182,8 +182,9 @@ export async function verifyClip(opts: {
       `Only then decide visible (bool), confidence (0-1) and a short reason. If you cannot locate the person or name a concrete change ` +
       `that matches the action, visible MUST be false. Some checks describe things that are not in this clip; say so.\n` +
       `For END-STATE checks also "end_state": [{"object","before","after","as_required"}] (else null).\n` +
-      `"fine_detail": true if confirming the check depends on a small object or hand detail (a pin, latch, button, valve, clip, handle) ` +
-      `rather than whole-body movement or position. If so, "focus_box_2d": a box around the hands and that object in the LAST frame ` +
+      `"fine_detail": true ONLY if confirming the check depends on a hand working a small object (a pin, latch, button, valve, ` +
+      `clip, small handle) while the person stays in place. Walking, exiting, carrying, pushing furniture, reaching a place, ` +
+      `and other whole-body actions are ALWAYS false. If true, "focus_box_2d": a box around the hands and that object in the LAST frame ` +
       `([ymin, xmin, ymax, xmax], 0-1000), else null.\n` +
       `continuity.ok: is this the same location as REFERENCE, with any people keeping the same appearance?\n` +
       `artifacts.severe: melting bodies, extra limbs, objects morphing, or anything that would teach the wrong thing.\n` +
@@ -229,15 +230,23 @@ export async function verifyClip(opts: {
       const r = v.checks.find((c) => c.index === i);
       const check = checks[i < canarySlot ? i : i - 1];
       if (!check) return;
-      const objects = [...new Set((r?.end_state ?? []).map((o) => o.object))];
-      if (!objects.length) {
-        if (check.visible) {
-          check.visible = false;
-          check.reason = "end state not compared against the clip's first frame (no objects named)";
-        }
-        return;
-      }
       try {
+        let objects = [...new Set((r?.end_state ?? []).map((o) => o.object))];
+        if (!objects.length) {
+          // the main verdict did not list them: derive them from the requirement text alone
+          const named = await geminiJson(
+            [
+              {
+                text:
+                  `List the physical objects or people whose position or state this requirement is about: ` +
+                  `"${s.action.replace(/^SCENE:\s*/, "")}". Return {"objects":["..."]}`,
+              },
+            ],
+            z.object({ objects: z.array(z.string()).min(1) }),
+            { temperature: 0 },
+          );
+          objects = named.objects;
+        }
         const seen = await geminiJson(
           [
             {
@@ -313,7 +322,8 @@ export async function verifyClip(opts: {
       const r = v.checks.find((c) => c.index === i);
       const focus = toBox(r?.focus_box_2d ?? null);
       const check = checks[i < canarySlot ? i : i - 1];
-      if (!check?.visible || !r?.fine_detail || !focus) return;
+      // end states already get the blind before/after comparison; zooming is for a hand detail during an action
+      if (s.endState || !check?.visible || !r?.fine_detail || !focus) return;
       const zoomPaths = framePaths[i].map((p) => p.replace(/\.jpg$/, "_zoom.jpg"));
       try {
         await Promise.all(framePaths[i].map((p, j) => cropRegion(p, focus, zoomPaths[j], { pad: 0.3, minFrac: 0.25 })));
