@@ -593,6 +593,15 @@ function CandidateCard({ runId, c, chosen }: { runId: string; c: Candidate; chos
                   must happen at: {k.landmark.name}
                 </span>
               )}
+              {!!k.endState?.length && (
+                <span className="mt-1 block font-mono text-[11px]">
+                  {k.endState.map((o, i) => (
+                    <span key={i} className={`block ${o.as_required ? "text-emerald-300/70" : "text-red-300/80"}`}>
+                      {o.as_required ? "✓" : "✗"} {o.object}: <span className="text-white/40">{o.before}</span> → {o.after}
+                    </span>
+                  ))}
+                </span>
+              )}
               {k.zoom && (
                 <span className="mt-1 block">
                   <span className="flex gap-1">

@@ -30,6 +30,7 @@ interface CheckSpec {
   window: [number, number];
   technique: string[];
   landmark?: { name: string; crop: string };
+  endState?: boolean; // judged against the clip's first frame: the described result must be reached, not already there
 }
 
 /** Every contained action in the script becomes a check, sampled at its own timestamps. */
@@ -67,6 +68,10 @@ const zVerdict = z.object({
       confidence: z.number(),
       reason: z.string(),
       fine_detail: z.boolean().optional().default(false),
+      end_state: z
+        .array(z.object({ object: z.string(), before: z.string(), after: z.string(), as_required: z.boolean() }))
+        .nullable()
+        .optional(),
       focus_box_2d: z.array(z.number()).length(4).nullable().optional(),
     }),
   ),
@@ -99,6 +104,7 @@ export async function verifyClip(opts: {
     const lm = sc.landmark ? opts.landmarks?.find((l) => l.id === sc.landmark) : undefined;
     real.push({
       landmark: lm ? { name: lm.name, crop: lm.crop } : undefined,
+      endState: sc.when === "end",
       scene: true,
       action: `SCENE: ${sc.text}`,
       range: sc.when === "end" ? `${fmt(T - 1)} to ${T}` : `0 to ${T}`,
@@ -138,17 +144,27 @@ export async function verifyClip(opts: {
         `Some checks come with a LANDMARK crop from the original photo: the check passes only if it happens at THAT object, in its ` +
         `place in the room; a similar-looking object elsewhere, or one that newly appeared, does NOT count. ` +
         `Checks starting with "FIXED:" quote a human reviewer's complaint about an earlier take: visible = true only if THIS clip ` +
-        `clearly no longer has that problem.\n\nREFERENCE: the scene the clip started from.`,
+        `clearly no longer has that problem. ` +
+        `END-STATE checks show a BEFORE frame and AFTER frames: fill "end_state" with one entry per object the check names ` +
+        `(each bottle, the sash, the stool, the person...): its state/position BEFORE, its state/position AFTER, and ` +
+        `as_required = whether the AFTER state matches what the check says. Be literal: if the check says two objects are on ` +
+        `the shelf, look for each one separately; an object still in its BEFORE place when it should have moved is false.\n\nREFERENCE: the scene the clip started from.`,
     },
     await imagePart(opts.reference),
   ];
 
+  const beforePath = join(opts.outDir, "before.jpg");
+  if (specs.some((s) => s.endState)) await extractFrame(opts.video, 0.1, beforePath, 1024);
   const framePaths: string[][] = [];
   for (const [i, s] of specs.entries()) {
     parts.push({ text: `\nCHECK ${i}: "${s.action}" (scripted at ${s.range}s).` });
     if (s.landmark)
       parts.push({ text: `LANDMARK for check ${i}: "${s.landmark.name}", cropped from the original photo:` }, await imagePart(s.landmark.crop));
-    parts.push({ text: `Frames:` });
+    if (s.endState)
+      parts.push({ text: `END-STATE check ${i}. BEFORE (first frame of this clip):` }, await imagePart(beforePath), {
+        text: `AFTER frames (end of clip):`,
+      });
+    else parts.push({ text: `Frames:` });
     const paths: string[] = [];
     for (const [j, t] of s.times.entries()) {
       const p = join(opts.outDir, `check${i}_${j}.jpg`);
@@ -165,12 +181,13 @@ export async function verifyClip(opts: {
       `Then "change_across_frames": what concretely changes between that check's frames (pose, position, object state). ` +
       `Only then decide visible (bool), confidence (0-1) and a short reason. If you cannot locate the person or name a concrete change ` +
       `that matches the action, visible MUST be false. Some checks describe things that are not in this clip; say so.\n` +
+      `For END-STATE checks also "end_state": [{"object","before","after","as_required"}] (else null).\n` +
       `"fine_detail": true if confirming the check depends on a small object or hand detail (a pin, latch, button, valve, clip, handle) ` +
       `rather than whole-body movement or position. If so, "focus_box_2d": a box around the hands and that object in the LAST frame ` +
       `([ymin, xmin, ymax, xmax], 0-1000), else null.\n` +
       `continuity.ok: is this the same location as REFERENCE, with any people keeping the same appearance?\n` +
       `artifacts.severe: melting bodies, extra limbs, objects morphing, or anything that would teach the wrong thing.\n` +
-      `Return {"checks":[{"index","where","box_2d","change_across_frames","visible","confidence","reason","fine_detail","focus_box_2d"}],"continuity":{"ok","reason"},"artifacts":{"severe","reason"}}`,
+      `Return {"checks":[{"index","where","box_2d","change_across_frames","visible","confidence","reason","end_state","fine_detail","focus_box_2d"}],"continuity":{"ok","reason"},"artifacts":{"severe","reason"}}`,
   });
 
   const v = await geminiJson(parts, zVerdict, { temperature: 0 });
@@ -203,6 +220,91 @@ export async function verifyClip(opts: {
       landmark: s.landmark ? { name: s.landmark.name, crop: relative(opts.runRoot, s.landmark.crop) } : undefined,
     }];
   });
+
+  // ---- end states: BLIND before/after. The looker gets frames + object names only (never the expected result),
+  // so it cannot just agree with the script; a text-only judge then compares its description with the requirement. ----
+  await Promise.all(
+    specs.map(async (s, i) => {
+      if (s.canary || !s.endState) return;
+      const r = v.checks.find((c) => c.index === i);
+      const check = checks[i < canarySlot ? i : i - 1];
+      if (!check) return;
+      const objects = [...new Set((r?.end_state ?? []).map((o) => o.object))];
+      if (!objects.length) {
+        if (check.visible) {
+          check.visible = false;
+          check.reason = "end state not compared against the clip's first frame (no objects named)";
+        }
+        return;
+      }
+      try {
+        const seen = await geminiJson(
+          [
+            {
+              text:
+                `Two frames from one video: BEFORE (start) and AFTER (end). For each object below, say exactly where it is ` +
+                `and what state it is in, in each frame (which surface or shelf, open or closed, how far, which side). ` +
+                `Be quantitative wherever something can be partly in/out or partly open/closed: say how much (e.g. "about half of ` +
+                `the stool sticks out past the counter edge", "fully tucked under", "sash about a third open", "sash fully down"), ` +
+                `measured against nearby fixed things (the counter edge, the hood frame), since the camera may have moved. ` +
+                `Look for each object separately. Do not assume anything moved or stayed. If you cannot see it, say "not visible". ` +
+                `Objects: ${objects.map((o) => `"${o}"`).join(", ")}. Return {"objects":[{"object","before","after"}]}`,
+            },
+            { text: "BEFORE:" },
+            await imagePart(beforePath),
+            { text: "AFTER:" },
+            await imagePart(framePaths[i][framePaths[i].length - 1]),
+          ],
+          z.object({ objects: z.array(z.object({ object: z.string(), before: z.string(), after: z.string() })) }),
+          { temperature: 0 },
+        );
+        const judged = await geminiJson(
+          [
+            {
+              text:
+                `Requirement for the end of a video clip: "${s.action.replace(/^SCENE:\s*/, "")}".\n` +
+                `An observer who did not know the requirement described each object:\n` +
+                seen.objects.map((o) => `- ${o.object}: BEFORE ${o.before}; AFTER ${o.after}`).join("\n") +
+                `\nFor each object: after_ok = is its AFTER description consistent with the requirement? ` +
+                `must_change = does the requirement describe the RESULT of an action on this object (moved somewhere, closed, ` +
+                `opened, pushed in, put away) rather than a state that simply persists? before_already = does its BEFORE ` +
+                `description already satisfy the requirement? Judge only from these descriptions. Allow small differences of degree ` +
+                `("almost fully tucked in" satisfies "completely under"; "being set onto the shelf" satisfies "on the shelf"), ` +
+                `but never a different place, a different object, or no change. ` +
+                `Return {"objects":[{"object","after_ok","must_change","before_already"}]}`,
+            },
+          ],
+          z.object({
+            objects: z.array(
+              z.object({ object: z.string(), after_ok: z.boolean(), must_change: z.boolean(), before_already: z.boolean() }),
+            ),
+          }),
+          { temperature: 0 },
+        );
+        // A result that was already there at the start was not demonstrated: fail it (or the observer misread it).
+        const table = seen.objects.map((o) => {
+          const j = judged.objects.find((x) => x.object === o.object);
+          const unchanged = !!j?.must_change && !!j?.before_already;
+          return {
+            ...o,
+            after: unchanged ? `${o.after} (already like this at the start: the action is not shown)` : o.after,
+            as_required: !!j?.after_ok && !unchanged,
+          };
+        });
+        check.endState = table;
+        const wrong = table.filter((o) => !o.as_required);
+        if (check.visible && wrong.length) {
+          check.visible = false;
+          check.reason = `end state not reached: ${wrong.map((o) => `${o.object}: ${o.before} → ${o.after}`).join("; ")}`;
+        }
+      } catch (err) {
+        if (check.visible) {
+          check.visible = false;
+          check.reason = `end-state comparison failed: ${String(err).slice(0, 160)}`;
+        }
+      }
+    }),
+  );
 
   // ---- zoomed second look: a fine hand/object detail is judged on enlarged crops, not room-scale frames ----
   await Promise.all(

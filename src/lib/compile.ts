@@ -51,7 +51,8 @@ FastPAN2 caption rules (a video world model renders each step from a structured 
 - camera_motion: list of {time_range_sec, camera_motion:[tags]} covering the event's whole range.
   Allowed tags: ${CAMERA_TAGS.join(", ")}. "static" never combines with another tag.
 - contained_actions: {time_range_sec (inside its event), action}. Each action MUST start with the actor's subject id, e.g. "<|Subject1|> grips the extinguisher handle with both hands".
-- Subject ids look like <|Subject1|> and appear ONLY in subjects and in actions.
+- Subject ids look like <|Subject1|> and appear ONLY in subjects and in actions. Nothing else uses <|...|>:
+  never write landmark ids (L1, <|L1|>) into the script; describe objects in words.
 - subject_attribute is the stable appearance (clothing, hair, build) and is reused verbatim in every step so the person stays identical.
 `;
 

@@ -153,7 +153,7 @@ export function validateCaption(c: Caption, seconds: number): string[] {
     if (Math.abs(r[0] - cursor) > EPS)
       errs.push(`${where} starts at ${r[0]} but previous event ended at ${cursor} (no gaps/overlaps allowed)`);
     cursor = r[1];
-    if (/<\|Subject/.test(e.event_description)) errs.push(`${where}.event_description must not contain subject ids`);
+    if (/<\|/.test(e.event_description)) errs.push(`${where}.event_description must not contain <|...|> ids`);
 
     // camera motion must cover the event range contiguously
     let cc = r[0];
@@ -190,6 +190,9 @@ export function validateCaption(c: Caption, seconds: number): string[] {
       if (!lead) errs.push(`${where}.contained_actions[${j}] must start with a subject id`);
       for (const id of a.action.match(SUBJECT_RE) ?? [])
         if (!ids.has(id)) errs.push(`${where}.contained_actions[${j}] uses undeclared ${id}`);
+      for (const tok of a.action.match(/<\|[^|]*\|>/g) ?? [])
+        if (!/^<\|Subject\d+\|>$/.test(tok))
+          errs.push(`${where}.contained_actions[${j}] contains "${tok}": only subject ids use <|...|>; describe objects and landmarks in words`);
     }
   });
   if (c.events?.length && Math.abs(cursor - seconds) > EPS)

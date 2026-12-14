@@ -17,6 +17,7 @@ export interface CheckResult {
   landmark?: { name: string; crop: string }; // the photo landmark this check must happen at
   zoom?: { frames: string[]; verdict: "yes" | "no" | "cannot_tell"; reason: string }; // second look at the hands
   unverifiable?: boolean; // too fine to judge at this resolution: needs a human
+  endState?: { object: string; before: string; after: string; as_required: boolean }[]; // before -> after per object
   technique?: {
     measurable: boolean;
     pass: boolean;
