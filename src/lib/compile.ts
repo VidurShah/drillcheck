@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { CAMERA_TAGS, type Caption, type CaptionEvent, normalizeCaption, validateCaption } from "./caption";
 import { geminiJson, imagePart } from "./gemini";
-import { PRIMITIVE_CATALOG } from "./technique";
+import { PRIMITIVE_CATALOG, statedInProcedure } from "./technique";
 
 // ---------- schemas for Gemini output ----------
 const zEvent = z.object({
@@ -161,6 +161,17 @@ export async function compileProcedure(procedure: string, photoPath: string, onL
       { temperature: 0.2 },
     );
   }
+  // Technique rules only where the procedure states the body mechanic (enforced, not just requested).
+  const dropped: string[] = [];
+  for (const s of plan.steps)
+    for (const e of s.events)
+      for (const a of e.contained_actions)
+        if (a.technique?.length) {
+          const keep = a.technique.filter((t) => statedInProcedure(t, procedure));
+          dropped.push(...a.technique.filter((t) => !keep.includes(t)).map((t) => `${t} (step "${s.title}")`));
+          a.technique = keep;
+        }
+  if (dropped.length) onLog(`compile: dropped technique rules the procedure does not state: ${dropped.join(", ")}`);
   return { plan, attempts, errorsFixed };
 }
 

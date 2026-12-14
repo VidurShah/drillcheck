@@ -88,6 +88,23 @@ export const CONFLICTS: [string, string][] = [
   ["squat_down", "lift_with_legs"],
 ];
 
+/**
+ * Phrases that must appear in the procedure for a primitive to be attached. The compiler is told to attach rules
+ * only when the procedure states the body mechanic; this enforces it in code (models do not always obey).
+ */
+const CUES: Record<string, RegExp> = {
+  squat_down: /\b(squat|crouch|bend (your |the )?knees|knees bent|bending (your |the )?knees)/i,
+  back_straight: /\b(back straight|straight back|keep (your |the )?back|neutral spine|don.?t (bend|round) (your |the )?back)/i,
+  lift_with_legs: /\b(lift(ing)? with (your |the )?legs|use (your |the )?legs|legs do the (lifting|work))/i,
+  stand_upright: /\b(stand (up )?(straight|upright|tall)|straighten up|stand up)/i,
+  load_close: /\b(close to (your |the )?body|keep (the |it |load )*close|hug the load|close to your (chest|waist))/i,
+  arms_raised: /\b(raise (your |both )?arms|arms (up|overhead)|above (your )?head|reach up|overhead)/i,
+  no_twist: /\b(twist|pivot|turn (with |using )?(your )?feet)/i,
+};
+export function statedInProcedure(primitive: string, procedure: string): boolean {
+  return CUES[primitive]?.test(procedure) ?? false;
+}
+
 export const PRIMITIVE_CATALOG = Object.entries(PRIMITIVES)
   .map(([k, p]) => `${k}: ${p.description}`)
   .join("\n");
