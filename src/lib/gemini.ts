@@ -24,6 +24,29 @@ function extractJson(text: string): unknown {
  * Ask Gemini for JSON and validate it with zod. On a parse/shape error, the error
  * is sent back to the model once so it can fix its own output.
  */
+/** Thrown when Gemini refuses for quota: retrying soon will not help, so callers should pause, not fail. */
+export class GeminiQuotaError extends Error {}
+
+/** Pull the useful parts out of a 429 body: which quota, and how long Google says to wait. */
+function describe429(body: string): { text: string; retryS: number | null; daily: boolean } {
+  try {
+    const e = JSON.parse(body).error;
+    const details: { "@type"?: string; violations?: { quotaId?: string; quotaValue?: string }[]; retryDelay?: string }[] =
+      e?.details ?? [];
+    const v = details.flatMap((d) => d.violations ?? []);
+    const ids = v.map((x) => `${x.quotaId}${x.quotaValue ? ` (limit ${x.quotaValue})` : ""}`);
+    const delay = details.find((d) => d.retryDelay)?.retryDelay;
+    const retryS = delay ? parseFloat(delay) : null;
+    return {
+      text: ids.length ? `quota exceeded: ${ids.join(", ")}${delay ? `; retry in ${delay}` : ""}` : String(e?.message).slice(0, 200),
+      retryS,
+      daily: v.some((x) => /PerDay/i.test(x.quotaId ?? "")),
+    };
+  } catch {
+    return { text: body.slice(0, 300), retryS: null, daily: false };
+  }
+}
+
 export async function geminiJson<T>(
   parts: Part[],
   schema: z.ZodType<T>,
@@ -47,7 +70,15 @@ export async function geminiJson<T>(
         },
       }),
     });
-    if (res.status === 429 || res.status >= 500) {
+    if (res.status === 429) {
+      const q = describe429(await res.text());
+      lastError = `HTTP 429: ${q.text}`;
+      if (q.daily) throw new GeminiQuotaError(`Gemini daily ${lastError}`);
+      if (attempt === 3) throw new GeminiQuotaError(`Gemini ${lastError}`);
+      await sleep(Math.min(60, q.retryS ?? 5 * (attempt + 1)) * 1000 + 500);
+      continue;
+    }
+    if (res.status >= 500) {
       lastError = `HTTP ${res.status}: ${(await res.text()).slice(0, 300)}`;
       await sleep(5000 * (attempt + 1));
       continue;

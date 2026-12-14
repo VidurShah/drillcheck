@@ -32,7 +32,7 @@ export interface Candidate {
   id: string;
   seed: number;
   attempt: number;
-  status: "queued" | "rendering" | "verifying" | "done" | "failed";
+  status: "queued" | "rendering" | "verifying" | "done" | "failed" | "unverified"; // unverified: rendered, checker unavailable
   video?: string;
   lastFrame?: string;
   checks?: CheckResult[];

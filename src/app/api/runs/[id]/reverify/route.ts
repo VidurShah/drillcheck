@@ -20,7 +20,9 @@ export async function POST(req: Request, ctx: RouteContext<"/api/runs/[id]/rever
   const root = runDir(id);
   const outDir = join(root, `step${n}`, cand.id, `reverify-${Date.now()}`);
   await mkdir(outDir, { recursive: true });
-  const result = await verifyClip({
+  let result;
+  try {
+    result = await verifyClip({
     video: join(root, cand.video),
     caption: step.caption, // the chosen take always comes from the latest script (a repair only runs if every take failed)
     seconds: step.seconds,
@@ -29,7 +31,10 @@ export async function POST(req: Request, ctx: RouteContext<"/api/runs/[id]/rever
     landmarks: (run.landmarks ?? []).map((l) => ({ ...l, crop: join(root, l.crop) })),
     outDir,
     runRoot: root,
-  });
+    });
+  } catch (err) {
+    return Response.json({ error: err instanceof Error ? err.message : String(err) }, { status: 502 });
+  }
   await writeFile(join(outDir, "result.json"), JSON.stringify(result, null, 2));
   return Response.json(result);
 }

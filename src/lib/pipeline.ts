@@ -7,6 +7,7 @@ import { cropRegion, stitch } from "./ffmpeg";
 import { render } from "./reactor";
 import { type Candidate, log, type RunState, runDir, save, type StepState, stops } from "./store";
 import { toBox, verifyClip } from "./verify";
+import { GeminiQuotaError } from "./gemini";
 
 const MAX_ATTEMPTS = 2; // original script + one repaired script
 
@@ -113,7 +114,15 @@ export async function runPipeline(run: RunState) {
     run.status = "done";
     log(run, `done: ${run.report.stepsVerified}/${run.report.stepsTotal} steps verified`);
   } catch (err) {
-    if (err instanceof Stopped || ctl.signal.aborted) {
+    if (err instanceof GeminiQuotaError) {
+      for (const s of run.steps) if (s.status === "running") s.status = "pending";
+      run.status = "stopped";
+      log(
+        run,
+        `paused: the Gemini checker is out of quota (${err.message}). No more clips will be rendered until it can check them. ` +
+          `Finished steps are kept: start a new run from the paused step once the quota resets.`,
+      );
+    } else if (err instanceof Stopped || ctl.signal.aborted) {
       for (const s of run.steps) if (s.status === "running") s.status = "pending";
       run.status = "stopped";
       log(run, "stopped by user. Finished steps are kept; start a new run from any step to continue. Clips already submitted to Reactor still finish on their side.");
@@ -146,9 +155,16 @@ async function runStep(run: RunState, step: StepState, startFrame: string, signa
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
     halt();
     step.attempts = attempt;
+    let errs = validateCaption(step.caption, step.seconds);
+    if (errs.length) {
+      // e.g. a script inherited from an older run that newer rules reject: repair it rather than abort
+      log(run, `step ${step.index + 1}: script breaks the rules (${errs.slice(0, 2).join("; ")}); repairing`);
+      const fixed = await repairStep(step.caption, step.seconds, step.instruction, errs.map((e) => `script rule: ${e}`));
+      if (fixed.caption) step.caption = fixed.caption;
+      errs = validateCaption(step.caption, step.seconds);
+      if (errs.length) throw new Error(`step ${step.index + 1} script invalid: ${errs.join("; ")}`);
+    }
     const caption = step.caption;
-    const errs = validateCaption(caption, step.seconds);
-    if (errs.length) throw new Error(`step ${step.index + 1} script invalid: ${errs.join("; ")}`);
     log(run, `step ${step.index + 1}: rendering ${run.seeds} seeds (attempt ${attempt})`);
 
     const batch = Array.from({ length: run.seeds }, (_, k) => {
@@ -159,6 +175,8 @@ async function runStep(run: RunState, step: StepState, startFrame: string, signa
     save(run);
     await Promise.all(batch.map((c) => renderAndVerify(run, step, c, caption, startFrame, root, signal)));
     halt();
+    const quota = batch.find((c) => c.status === "unverified");
+    if (quota) throw new GeminiQuotaError(quota.error ?? "quota exceeded");
 
     const done = batch.filter((c) => c.status === "done");
     const best = [...done].sort((a, b) => (b.score ?? 0) - (a.score ?? 0))[0];
@@ -231,6 +249,13 @@ async function renderAndVerify(
     });
     Object.assign(c, v, { status: "done" });
   } catch (err) {
+    if (err instanceof GeminiQuotaError && c.video) {
+      // the clip is fine; only the checker is unavailable: keep it, unverified
+      c.status = "unverified";
+      c.error = err.message;
+      save(run);
+      return;
+    }
     c.status = "failed";
     c.error = err instanceof Error ? err.message : String(err);
     log(run, `step ${step.index + 1} seed ${c.seed}: ${c.error}`);
